@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, QrCode, Users, ShieldCheck, ExternalLink, Download, MapPin } from 'lucide-react';
+import QRCode from 'qrcode';
 import { PublicTableItem, VerifiedTable } from '../types';
 import { apiFetch } from '../lib/api';
+import { getFallbackTables } from '../lib/fallbackData';
 
 interface TableQrModalProps {
   open: boolean;
@@ -25,14 +27,30 @@ export const TableQrModal: React.FC<TableQrModalProps> = ({
     if (!open) return;
     setLoading(true);
     apiFetch<{ tables: PublicTableItem[] }>('/api/tables/public')
-      .then((d) => setTables(d.tables))
-      .catch(() => {})
+      .then((d) => {
+        if (d.tables?.length) setTables(d.tables);
+        else setTables(getFallbackTables());
+      })
+      .catch(() => {
+        setTables(getFallbackTables());
+      })
       .finally(() => setLoading(false));
   }, [open]);
 
   const showQr = async (t: PublicTableItem) => {
-    const res = await apiFetch(`/api/qr/${t.code}`);
-    setPreviewQr({ label: t.label, code: t.code, url: res.url, dataUrl: res.dataUrl });
+    try {
+      const res = await apiFetch(`/api/qr/${t.code}`);
+      setPreviewQr({ label: t.label, code: t.code, url: res.url, dataUrl: res.dataUrl });
+    } catch {
+      const url = t.qrUrl || `${window.location.origin}/t/${t.code}?sig=${encodeURIComponent(t.sig)}`;
+      const dataUrl = await QRCode.toDataURL(url, {
+        errorCorrectionLevel: 'H',
+        margin: 2,
+        width: 420,
+        color: { dark: '#24150E', light: '#FAF6F0' },
+      });
+      setPreviewQr({ label: t.label, code: t.code, url, dataUrl });
+    }
   };
 
   return (
@@ -100,7 +118,7 @@ export const TableQrModal: React.FC<TableQrModalProps> = ({
                     </p>
                     <div className="flex flex-wrap gap-2 justify-center sm:justify-start pt-1">
                       <a
-                        href={`/api/qr/${previewQr.code}?format=png`}
+                        href={previewQr.dataUrl}
                         download={`allen-cafe-${previewQr.code}.png`}
                         className="px-4 py-2 rounded-full bg-espresso-900 text-cream-50 text-xs font-bold inline-flex items-center gap-1.5 hover:bg-caramel-500 transition"
                       >

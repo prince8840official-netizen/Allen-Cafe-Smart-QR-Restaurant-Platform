@@ -1,6 +1,6 @@
 import { io, Socket } from 'socket.io-client';
 
-const API_BASE = '';
+const API_BASE = ((import.meta as any).env?.VITE_API_URL || '').replace(/\/$/, '');
 
 export async function apiFetch<T = any>(path: string, options: RequestInit = {}): Promise<T> {
   const token = localStorage.getItem('allen_cafe_admin_token');
@@ -15,11 +15,22 @@ export async function apiFetch<T = any>(path: string, options: RequestInit = {})
     ...options,
     headers,
   });
-  const data = await resp.json().catch(() => ({}));
+  const text = await resp.text();
+  let data: any = {};
+  try {
+    data = text ? JSON.parse(text) : {};
+  } catch {
+    data = {};
+  }
   if (!resp.ok) {
     const err: any = new Error(data.error || `Request failed (${resp.status})`);
     err.status = resp.status;
     err.data = data;
+    throw err;
+  }
+  if (!text || (text.trim().startsWith('<') && path.startsWith('/api/'))) {
+    const err: any = new Error('Backend API is not connected on this host.');
+    err.status = 503;
     throw err;
   }
   return data as T;
@@ -29,9 +40,10 @@ let sharedSocket: Socket | null = null;
 
 export function getSocket(): Socket {
   if (!sharedSocket) {
-    sharedSocket = io({
-      autoConnect: true,
+    sharedSocket = io(API_BASE || undefined, {
+      autoConnect: Boolean(API_BASE) || window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1',
       transports: ['websocket', 'polling'],
+      reconnectionAttempts: 3,
     });
   }
   return sharedSocket;

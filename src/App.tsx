@@ -36,6 +36,7 @@ import {
   PaymentRecord,
 } from './types';
 import { apiFetch, getSocket } from './lib/api';
+import { FALLBACK_CATEGORIES, FALLBACK_MENU_ITEMS } from './lib/fallbackData';
 import { AllenCafeLogo } from './components/AllenCafeLogo';
 import { MenuCard } from './components/MenuCard';
 import { DishModal } from './components/DishModal';
@@ -65,6 +66,7 @@ export default function App() {
   const [verifiedTable, setVerifiedTable] = useState<VerifiedTable | null>(null);
   const [tableError, setTableError] = useState('');
   const [qrHubOpen, setQrHubOpen] = useState(false);
+  const [backendOffline, setBackendOffline] = useState(false);
 
   // Cart & Favorites
   const [cart, setCart] = useState<CartItem[]>(() => {
@@ -113,11 +115,21 @@ export default function App() {
       apiFetch<{ items: MenuItem[]; gstPercent: number }>('/api/menu'),
     ])
       .then(([catRes, menuRes]) => {
-        setCategories(catRes.categories);
-        setMenuItems(menuRes.items);
-        setGstPercent(menuRes.gstPercent || 5);
+        if (catRes.categories?.length && menuRes.items?.length) {
+          setCategories(catRes.categories);
+          setMenuItems(menuRes.items);
+          setGstPercent(menuRes.gstPercent || 5);
+          setBackendOffline(false);
+        } else {
+          throw new Error('Empty catalog response');
+        }
       })
-      .catch(() => {});
+      .catch(() => {
+        setCategories(FALLBACK_CATEGORIES);
+        setMenuItems(FALLBACK_MENU_ITEMS);
+        setGstPercent(5);
+        setBackendOffline(true);
+      });
   }, []);
 
   const loadTableOrders = useCallback(async (tbl: VerifiedTable | null) => {
@@ -149,11 +161,32 @@ export default function App() {
         loadTableOrders(res.table);
         getSocket().emit('table:subscribe', { tableCode: res.table.code, sig: res.table.sig });
       } catch (err: any) {
-        setVerifiedTable(null);
-        setTableError(err.message || 'Invalid table QR code signature.');
+        if (err.status === 403 || err.status === 404) {
+          setVerifiedTable(null);
+          setTableError(err.message || 'Invalid table QR code signature.');
+        } else if (sig.startsWith('preview-') || backendOffline) {
+          const num = tableCode.replace(/\D+/g, '').padStart(2, '0') || '01';
+          const fallbackTbl: VerifiedTable = {
+            id: `tbl_${num}`,
+            code: tableCode,
+            label: `Table ${num}`,
+            capacity: 4,
+            zone: 'Main Hall',
+            sig,
+          };
+          setVerifiedTable(fallbackTbl);
+          localStorage.setItem('allen_cafe_table', JSON.stringify({ code: fallbackTbl.code, sig: fallbackTbl.sig }));
+          if (updateUrl) {
+            window.history.replaceState({}, '', `/t/${fallbackTbl.code}?sig=${encodeURIComponent(fallbackTbl.sig)}`);
+          }
+          showToast(`Welcome to Allen Cafe! Viewing ${fallbackTbl.label} (static preview mode).`);
+        } else {
+          setVerifiedTable(null);
+          setTableError(err.message || 'Invalid table QR code signature.');
+        }
       }
     },
-    [loadTableOrders]
+    [loadTableOrders, backendOffline]
   );
 
   // Initial load + QR URL inspection
@@ -466,6 +499,16 @@ export default function App() {
       {/* =================================================================== */}
       {/* TABLE WELCOME OR TAMPER ERROR BANNER                                */}
       {/* =================================================================== */}
+      {backendOffline && (
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-3">
+          <div className="px-4 py-2.5 rounded-2xl bg-amber-50 border border-amber-300/80 text-amber-900 text-xs flex flex-wrap items-center justify-between gap-2">
+            <span>
+              <strong>Preview Mode:</strong> Showing built-in Allen Cafe menu &amp; tables because the Node.js backend API isn&apos;t connected on this static host yet. To enable live kitchen orders, Socket.IO multiplayer, and Razorpay, deploy <code className="font-mono">server/index.js</code> and set <code className="font-mono">VITE_API_URL</code>.
+            </span>
+          </div>
+        </div>
+      )}
+
       {tableError && (
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-4">
           <div className="p-4 rounded-2xl bg-red-50 border border-red-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-red-800">

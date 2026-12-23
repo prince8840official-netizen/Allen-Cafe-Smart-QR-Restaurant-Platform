@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { LeaderboardEntry, VerifiedTable } from '../types';
 import { apiFetch, getSocket } from '../lib/api';
+import { FALLBACK_LEADERBOARD } from '../lib/fallbackData';
 
 const GAMES = [
   { id: 'tictactoe', name: 'Tic-Tac-Toe', desc: 'Classic 3×3 duel between tables', icon: Hash, color: 'from-caramel-500 to-amber-600' },
@@ -95,8 +96,8 @@ export const GamesArcade: React.FC<GamesArcadeProps> = ({ verifiedTable }) => {
 
   const fetchLeaderboard = () => {
     apiFetch<{ leaderboard: LeaderboardEntry[] }>('/api/games/leaderboard')
-      .then((d) => setLeaderboard(d.leaderboard))
-      .catch(() => {});
+      .then((d) => setLeaderboard(d.leaderboard?.length ? d.leaderboard : FALLBACK_LEADERBOARD))
+      .catch(() => setLeaderboard(FALLBACK_LEADERBOARD));
   };
 
   useEffect(() => {

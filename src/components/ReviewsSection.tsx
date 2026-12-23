@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Star, Quote, CheckCircle2, Send } from 'lucide-react';
 import { CustomerReview, VerifiedTable } from '../types';
 import { apiFetch } from '../lib/api';
+import { FALLBACK_REVIEWS } from '../lib/fallbackData';
 
 interface StarPickerProps {
   label: string;
@@ -39,8 +40,8 @@ export const ReviewsSection: React.FC<{ verifiedTable: VerifiedTable | null }> =
 
   useEffect(() => {
     apiFetch<{ reviews: CustomerReview[] }>('/api/reviews')
-      .then((d) => setReviews(d.reviews))
-      .catch(() => {});
+      .then((d) => setReviews(d.reviews?.length ? d.reviews : FALLBACK_REVIEWS))
+      .catch(() => setReviews(FALLBACK_REVIEWS));
   }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
