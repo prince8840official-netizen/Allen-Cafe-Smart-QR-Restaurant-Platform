@@ -328,8 +328,10 @@ export default function App() {
   const todaysSpecials = useMemo(() => menuItems.filter((i) => i.isTodaysSpecial).slice(0, 4), [menuItems]);
 
   const scrollTo = (id: string) => {
-    const el = document.getElementById(id);
-    if (el) el.scrollIntoView({ behavior: 'smooth' });
+    window.setTimeout(() => {
+      const el = document.getElementById(id);
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 80);
   };
 
   const toggleFavorite = (id: string) => {
@@ -603,7 +605,7 @@ export default function App() {
               Discover delicious food, order directly from your table and enjoy interactive multiplayer games while your favourite meals are being prepared.
             </p>
 
-            <div className="flex flex-wrap items-center gap-3 pt-2">
+            <div className="pt-2 flex flex-wrap items-center gap-3">
               <button
                 type="button"
                 onClick={() => scrollTo('menu')}
@@ -780,7 +782,7 @@ export default function App() {
       {/* =================================================================== */}
       {/* FULL INTERACTIVE DIGITAL MENU                                       */}
       {/* =================================================================== */}
-      <section id="menu" className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 space-y-6">
+      <section id="menu" className="scroll-mt-24 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
           <div>
             <span className="text-xs font-extrabold uppercase tracking-[0.2em] text-caramel-600">
@@ -872,7 +874,7 @@ export default function App() {
       {/* =================================================================== */}
       {/* ABOUT / OUR STORY SECTION ("More Than Just a Cafe")                 */}
       {/* =================================================================== */}
-      <section id="story" className="py-16 sm:py-24 bg-white border-y border-cream-200">
+      <section id="story" className="scroll-mt-24 py-16 sm:py-24 bg-white border-y border-cream-200">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 grid lg:grid-cols-2 gap-10 lg:gap-14 items-center">
           <motion.div
             initial={{ opacity: 0, x: -20 }}

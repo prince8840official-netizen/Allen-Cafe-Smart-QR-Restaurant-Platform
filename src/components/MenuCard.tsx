@@ -37,13 +37,9 @@ export const MenuCard: React.FC<MenuCardProps> = ({
 
   return (
     <motion.article
-      layout
-      initial={{ opacity: 0, y: 14 }}
-      whileInView={{ opacity: 1, y: 0 }}
-      viewport={{ once: true, amount: 0.15 }}
       whileHover={{ y: -4 }}
-      transition={{ duration: 0.25 }}
-      className="group relative flex flex-col bg-white rounded-[22px] border border-cream-300/80 shadow-card hover:shadow-cardHover transition-shadow overflow-hidden"
+      transition={{ duration: 0.2 }}
+      className="group relative flex flex-col bg-white rounded-[22px] border border-cream-300/80 shadow-card hover:shadow-cardHover transition-shadow overflow-hidden opacity-100"
     >
       {/* Top Image Area — crisp clean surface inspired by reference */}
       <div
@@ -53,7 +49,6 @@ export const MenuCard: React.FC<MenuCardProps> = ({
         <img
           src={item.imageUrl}
           alt={item.name}
-          loading="lazy"
           className={`w-full h-full object-cover transition-transform duration-500 group-hover:scale-105 ${
             !item.isAvailable ? 'grayscale opacity-60' : ''
           }`}
@@ -162,14 +157,15 @@ export const MenuCard: React.FC<MenuCardProps> = ({
           ) : (
             <motion.button
               type="button"
-              whileTap={{ scale: 0.88 }}
+              whileTap={{ scale: 0.92 }}
               onClick={() =>
                 item.customizations?.length > 0 ? onOpenCustomize(item) : onQuickAdd(item)
               }
               aria-label={`Add ${item.name} to cart`}
-              className="w-9 h-9 rounded-full bg-caramel-500 hover:bg-caramel-600 text-white flex items-center justify-center shadow-md shadow-caramel-500/25 transition-colors"
+              className="h-9 px-3.5 rounded-full bg-caramel-500 hover:bg-caramel-600 text-white text-xs font-extrabold flex items-center gap-1 shadow-md shadow-caramel-500/25 transition-colors"
             >
-              <Plus className="w-5 h-5 stroke-[2.5]" />
+              <span>Add</span>
+              <Plus className="w-4 h-4 stroke-[2.75]" />
             </motion.button>
           )}
         </div>

@@ -196,7 +196,7 @@ export const GamesArcade: React.FC<GamesArcadeProps> = ({ verifiedTable }) => {
   const otherPlayers = lobby.filter((p) => p.socketId !== mySocketId);
 
   return (
-    <section id="games" className="py-16 sm:py-24 bg-espresso-900 text-cream-50 relative overflow-hidden">
+    <section id="games" className="scroll-mt-24 py-16 sm:py-24 bg-espresso-900 text-cream-50 relative overflow-hidden">
       {/* Decorative warm glow */}
       <div className="pointer-events-none absolute -top-24 -right-24 w-96 h-96 rounded-full bg-caramel-500/15 blur-3xl" />
       <div className="pointer-events-none absolute -bottom-24 -left-24 w-96 h-96 rounded-full bg-forest-700/25 blur-3xl" />

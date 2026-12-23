@@ -1,5 +1,4 @@
 import React, { useEffect, useState } from 'react';
-import { motion } from 'framer-motion';
 import { Star, Quote, CheckCircle2, Send } from 'lucide-react';
 import { CustomerReview, VerifiedTable } from '../types';
 import { apiFetch } from '../lib/api';
@@ -90,13 +89,9 @@ export const ReviewsSection: React.FC<{ verifiedTable: VerifiedTable | null }> =
 
         {/* Approved Reviews Grid */}
         <div className="grid md:grid-cols-3 gap-5">
-          {reviews.map((rev, idx) => (
-            <motion.div
+          {reviews.map((rev) => (
+            <div
               key={rev.id}
-              initial={{ opacity: 0, y: 16 }}
-              whileInView={{ opacity: 1, y: 0 }}
-              viewport={{ once: true }}
-              transition={{ delay: idx * 0.08 }}
               className="bg-white rounded-3xl p-6 border border-cream-300 shadow-card flex flex-col gap-4"
             >
               <div className="flex items-center justify-between">
@@ -119,7 +114,7 @@ export const ReviewsSection: React.FC<{ verifiedTable: VerifiedTable | null }> =
                   Food {rev.foodRating}★ • Vibe {rev.atmosphereRating}★
                 </div>
               </div>
-            </motion.div>
+            </div>
           ))}
         </div>
 
