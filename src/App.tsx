@@ -520,6 +520,17 @@ export default function App() {
       localStorage.setItem('allen_cafe_table', JSON.stringify({ code: activeTable.code, sig: activeTable.sig }));
       window.history.replaceState({}, '', `/t/${activeTable.code}?sig=${encodeURIComponent(activeTable.sig)}`);
     }
+    const todayKey = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+    let nextMinSerial = 1;
+    try {
+      const seqRaw = JSON.parse(localStorage.getItem('allen_cafe_serial_counter') || 'null');
+      if (seqRaw && seqRaw.date === todayKey && typeof seqRaw.next === 'number') {
+        nextMinSerial = seqRaw.next;
+      }
+    } catch {
+      // ignore
+    }
+
     const idempotencyKey = `ord-${activeTable.code}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const res = await apiFetch<{ order: Order }>('/api/orders', {
       method: 'POST',
@@ -527,6 +538,7 @@ export default function App() {
         tableCode: activeTable.code,
         sig: activeTable.sig,
         idempotencyKey,
+        minSerial: nextMinSerial,
         specialInstructions,
         items: cart.map((ci) => ({
           menuItemId: ci.menuItem.id,
@@ -536,6 +548,16 @@ export default function App() {
         })),
       }),
     });
+
+    try {
+      const assignedNum = Number((res.order.orderNumber || '').replace(/\D+/g, '')) || nextMinSerial;
+      localStorage.setItem(
+        'allen_cafe_serial_counter',
+        JSON.stringify({ date: todayKey, next: Math.max(nextMinSerial, assignedNum) + 1 })
+      );
+    } catch {
+      // ignore
+    }
     setCart([]);
     setCartOpen(false);
     setOrders((prev) => {

@@ -315,6 +315,7 @@ const createOrderSchema = z.object({
   tableCode: z.string().min(1).max(30),
   sig: z.string().min(1).max(64),
   idempotencyKey: z.string().min(4).max(80).optional(),
+  minSerial: z.number().int().min(1).max(999999).optional(),
   specialInstructions: z.string().max(400).optional(),
   items: z
     .array(
@@ -335,7 +336,7 @@ app.post('/api/orders', orderLimiter, (req, res) => {
     return res.status(400).json({ error: 'Invalid order payload.', details: parsed.error.flatten() });
   }
 
-  const { tableCode, sig, idempotencyKey, specialInstructions, items } = parsed.data;
+  const { tableCode, sig, idempotencyKey, minSerial, specialInstructions, items } = parsed.data;
   const db = getDb();
   const table = db.tables.find((t) => t.code === tableCode && t.isActive);
   if (!table || !verifyTableToken(table.code, sig, table.qrVersion || 1)) {
@@ -414,7 +415,7 @@ app.post('/api/orders', orderLimiter, (req, res) => {
   }
 
   const now = new Date().toISOString();
-  const { orderNumber, serialNumber, orderDate } = nextOrderNumber();
+  const { orderNumber, serialNumber, orderDate } = nextOrderNumber(minSerial || 1);
   const order = {
     id: generateId('ord'),
     orderNumber,

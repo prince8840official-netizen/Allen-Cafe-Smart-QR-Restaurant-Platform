@@ -20,7 +20,7 @@ import {
   Download,
 } from 'lucide-react';
 import { Order, PaymentRecord, VerifiedTable } from '../types';
-import { apiFetch, formatINR, timeAgo } from '../lib/api';
+import { apiFetch, formatINR, timeAgo, broadcastOrderSync } from '../lib/api';
 import { downloadOrderBill } from '../lib/bill';
 
 const STAGES = [
@@ -87,6 +87,14 @@ export const OrderTrackingDrawer: React.FC<OrderTrackingDrawerProps> = ({
 
       if (resp.mode === 'cash_pending') {
         setPayNotice({ type: 'info', text: resp.message });
+        broadcastOrderSync({
+          id: order.id,
+          tableId: order.tableId,
+          tableLabel: order.tableLabel,
+          status: order.status,
+          paymentStatus: 'cash_pending',
+          updatedAt: new Date().toISOString(),
+        });
         onOrdersUpdated();
       } else if (resp.mode === 'razorpay' && resp.razorpayOrderId) {
         // Dynamically open Razorpay Checkout if script loaded / load it
@@ -121,6 +129,7 @@ export const OrderTrackingDrawer: React.FC<OrderTrackingDrawerProps> = ({
               });
               setPayNotice({ type: 'success', text: verified.message });
               setReceiptOrder(verified.order);
+              if (verified.order) broadcastOrderSync(verified.order);
               onOrdersUpdated();
             } catch (e: any) {
               setPayNotice({ type: 'error', text: e.message });

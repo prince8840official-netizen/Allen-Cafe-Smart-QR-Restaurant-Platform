@@ -52,7 +52,7 @@ export function getTodayDateKey() {
   return new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
 }
 
-export function nextOrderNumber() {
+export function nextOrderNumber(minSeq = 1) {
   const db = getDb();
   const today = getTodayDateKey();
   if (!db.meta) db.meta = {};
@@ -63,14 +63,14 @@ export function nextOrderNumber() {
     db.meta.nextOrderSeq = 1;
   }
 
-  // Ensure uniqueness against existing orders created today
+  // Ensure uniqueness against existing orders created today AND honor minSeq across serverless instances
   const existingToday = new Set(
     (db.orders || [])
       .filter((o) => o.orderDate === today)
       .map((o) => o.orderNumber)
   );
 
-  let seq = db.meta.nextOrderSeq;
+  let seq = Math.max(db.meta.nextOrderSeq, Number(minSeq) || 1);
   let candidate = `AC-${String(seq).padStart(3, '0')}`;
   while (existingToday.has(candidate)) {
     seq += 1;
