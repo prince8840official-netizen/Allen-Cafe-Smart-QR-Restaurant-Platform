@@ -115,6 +115,7 @@ export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => 
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [autoSync, setAutoSync] = useState(true);
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
+  const [nextOrderSeq, setNextOrderSeq] = useState<number>(1);
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
   const seenOrderIdsRef = useRef<Set<string> | null>(null);
@@ -174,6 +175,7 @@ export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => 
         setAutoSync(false);
       }
       setOrders((prev) => mergeOrders(prev, ordRes.orders || []));
+      if (typeof ordRes.nextOrderSeq === 'number') setNextOrderSeq(ordRes.nextOrderSeq);
       setMenuItems(menuRes.items);
       setCategories(catRes.categories);
       setTables(tblRes.tables);
@@ -236,6 +238,7 @@ export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => 
       }
 
       setOrders((prev) => mergeOrders(prev, incomingOrders));
+      if (typeof (ordRes as any).nextOrderSeq === 'number') setNextOrderSeq((ordRes as any).nextOrderSeq);
       setWaiterReqs((prev) => mergeWaiterRequests(prev, incomingWaiters));
       setKpis((prev: any) => prev || ovRes.kpis);
       if (ovRes.charts?.dailyRevenue?.length) setCharts(ovRes.charts);
@@ -786,33 +789,59 @@ export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => 
 
           return (
             <div className="space-y-4">
-              {/* Stage Pipeline Bar */}
-              <div className="flex gap-2 overflow-x-auto no-scrollbar pb-1">
-                {stageTabs.map((st) => {
-                  const active = orderFilter === st.id;
-                  return (
-                    <button
-                      key={st.id}
-                      type="button"
-                      onClick={() => setOrderFilter(st.id)}
-                      className={`px-4 py-2.5 rounded-2xl text-xs font-extrabold whitespace-nowrap inline-flex items-center gap-2 border transition shadow-sm ${
-                        active
-                          ? 'bg-espresso-900 text-cream-50 border-espresso-900 scale-[1.01]'
-                          : 'bg-white text-espresso-800 border-cream-300 hover:border-caramel-400'
-                      }`}
-                    >
-                      <span className={`w-2 h-2 rounded-full ${st.dot}`} />
-                      <span>{st.label}</span>
-                      <span
-                        className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
-                          active ? 'bg-caramel-500 text-white' : 'bg-cream-200 text-espresso-900'
+              {/* Stage Pipeline Bar + Live Serial Counter */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+                <div className="flex gap-2 overflow-x-auto no-scrollbar">
+                  {stageTabs.map((st) => {
+                    const active = orderFilter === st.id;
+                    return (
+                      <button
+                        key={st.id}
+                        type="button"
+                        onClick={() => setOrderFilter(st.id)}
+                        className={`px-4 py-2.5 rounded-2xl text-xs font-extrabold whitespace-nowrap inline-flex items-center gap-2 border transition shadow-sm ${
+                          active
+                            ? 'bg-espresso-900 text-cream-50 border-espresso-900 scale-[1.01]'
+                            : 'bg-white text-espresso-800 border-cream-300 hover:border-caramel-400'
                         }`}
                       >
-                        {st.count}
-                      </span>
+                        <span className={`w-2 h-2 rounded-full ${st.dot}`} />
+                        <span>{st.label}</span>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                            active ? 'bg-caramel-500 text-white' : 'bg-cream-200 text-espresso-900'
+                          }`}
+                        >
+                          {st.count}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <span className="px-3 py-2 rounded-xl bg-white border border-cream-300 text-[11px] font-bold text-espresso-700">
+                    Next Order: <strong className="text-caramel-600">#AC-{String(nextOrderSeq).padStart(3, '0')}</strong>
+                  </span>
+                  {user?.role === 'admin' && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (!window.confirm('Reset today’s live order serial counter back to #AC-001?')) return;
+                        try {
+                          const r = await apiFetch('/api/admin/orders/reset-counter', { method: 'POST' });
+                          setNextOrderSeq(r.nextOrderSeq || 1);
+                          notify(r.message);
+                        } catch (e: any) {
+                          notify(e.message || 'Could not reset counter');
+                        }
+                      }}
+                      className="px-3 py-2 rounded-xl bg-espresso-900 hover:bg-caramel-500 text-cream-50 text-[11px] font-bold transition"
+                    >
+                      Reset to #001
                     </button>
-                  );
-                })}
+                  )}
+                </div>
               </div>
 
               {visibleOrders.length === 0 ? (

@@ -483,7 +483,7 @@ export function createSeedDatabase() {
   ];
 
   return {
-    meta: { nextOrderSeq: 1046, createdAt: iso() },
+    meta: { nextOrderSeq: 1, lastSerialDate: new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }), createdAt: iso() },
     users,
     tables,
     tableSessions: [],

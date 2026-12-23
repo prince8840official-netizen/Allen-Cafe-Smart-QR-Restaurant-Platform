@@ -11,7 +11,7 @@ import multer from 'multer';
 import QRCode from 'qrcode';
 import { Server as SocketIOServer } from 'socket.io';
 import { z } from 'zod';
-import { loadDb, getDb, saveDb, nextOrderNumber, getIntegrationStatus } from './db.js';
+import { loadDb, getDb, saveDb, nextOrderNumber, resetOrderSerialCounter, getIntegrationStatus } from './db.js';
 import {
   verifyPassword,
   signTableToken,
@@ -400,9 +400,12 @@ app.post('/api/orders', orderLimiter, (req, res) => {
   }
 
   const now = new Date().toISOString();
+  const { orderNumber, serialNumber, orderDate } = nextOrderNumber();
   const order = {
     id: generateId('ord'),
-    orderNumber: nextOrderNumber(),
+    orderNumber,
+    serialNumber,
+    orderDate,
     tableId: table.id,
     tableLabel: table.label,
     tableSessionId: session.id,
@@ -860,7 +863,16 @@ app.get('/api/admin/overview', requireAdmin(), (_req, res) => {
 // Admin Orders
 app.get('/api/admin/orders', requireAdmin(), (_req, res) => {
   const db = getDb();
-  res.json({ orders: db.orders });
+  res.json({
+    orders: db.orders,
+    nextOrderSeq: db.meta?.nextOrderSeq || 1,
+    lastSerialDate: db.meta?.lastSerialDate || null,
+  });
+});
+
+app.post('/api/admin/orders/reset-counter', requireAdmin(['admin']), (_req, res) => {
+  const result = resetOrderSerialCounter();
+  res.json({ ok: true, ...result, message: 'Order serial counter reset. Next order will be #AC-001.' });
 });
 
 app.patch('/api/admin/orders/:id/status', requireAdmin(), (req, res) => {

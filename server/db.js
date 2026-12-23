@@ -47,12 +47,48 @@ export function saveDb() {
   fs.renameSync(tmpFile, DB_FILE);
 }
 
+export function getTodayDateKey() {
+  // Use IST (Asia/Kolkata) date so daily serial counter rolls cleanly for the restaurant day
+  return new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+}
+
 export function nextOrderNumber() {
   const db = getDb();
-  const seq = db.meta.nextOrderSeq || 1046;
+  const today = getTodayDateKey();
+  if (!db.meta) db.meta = {};
+
+  // Automatically start serial counter from 1 on a new day
+  if (db.meta.lastSerialDate !== today || !db.meta.nextOrderSeq || db.meta.nextOrderSeq < 1) {
+    db.meta.lastSerialDate = today;
+    db.meta.nextOrderSeq = 1;
+  }
+
+  // Ensure uniqueness against existing orders created today
+  const existingToday = new Set(
+    (db.orders || [])
+      .filter((o) => o.orderDate === today)
+      .map((o) => o.orderNumber)
+  );
+
+  let seq = db.meta.nextOrderSeq;
+  let candidate = `AC-${String(seq).padStart(3, '0')}`;
+  while (existingToday.has(candidate)) {
+    seq += 1;
+    candidate = `AC-${String(seq).padStart(3, '0')}`;
+  }
+
   db.meta.nextOrderSeq = seq + 1;
   saveDb();
-  return `AC-${seq}`;
+  return { orderNumber: candidate, serialNumber: seq, orderDate: today };
+}
+
+export function resetOrderSerialCounter() {
+  const db = getDb();
+  if (!db.meta) db.meta = {};
+  db.meta.lastSerialDate = getTodayDateKey();
+  db.meta.nextOrderSeq = 1;
+  saveDb();
+  return { nextOrderSeq: 1, orderDate: db.meta.lastSerialDate };
 }
 
 export function getIntegrationStatus() {
