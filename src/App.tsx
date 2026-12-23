@@ -35,7 +35,7 @@ import {
   Order,
   PaymentRecord,
 } from './types';
-import { apiFetch, getSocket, mergeOrders } from './lib/api';
+import { apiFetch, getSocket, mergeOrders, subscribeOrderSync } from './lib/api';
 import { FALLBACK_CATEGORIES, FALLBACK_MENU_ITEMS } from './lib/fallbackData';
 import { AllenCafeLogo } from './components/AllenCafeLogo';
 import { MenuCard } from './components/MenuCard';
@@ -85,12 +85,33 @@ export default function App() {
   });
   const [cartPulse, setCartPulse] = useState(false);
 
-  // Drawers & Modals
+  // Drawers & Modals (persist trackingOpen across page refreshes via URL query / sessionStorage)
   const [activeDish, setActiveDish] = useState<MenuItem | null>(null);
   const [cartOpen, setCartOpen] = useState(false);
-  const [trackingOpen, setTrackingOpen] = useState(false);
+  const [trackingOpen, setTrackingOpenState] = useState(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      return params.get('view') === 'track' || sessionStorage.getItem('allen_cafe_track_open') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [waiterOpen, setWaiterOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+
+  const setTrackingOpen = useCallback((open: boolean) => {
+    setTrackingOpenState(open);
+    try {
+      if (open) sessionStorage.setItem('allen_cafe_track_open', '1');
+      else sessionStorage.removeItem('allen_cafe_track_open');
+      const url = new URL(window.location.href);
+      if (open) url.searchParams.set('view', 'track');
+      else url.searchParams.delete('view');
+      window.history.replaceState({}, '', url.pathname + url.search);
+    } catch {
+      // ignore
+    }
+  }, []);
 
   // Real-time Orders
   const [orders, setOrders] = useState<Order[]>([]);
@@ -292,26 +313,43 @@ export default function App() {
     }
   }, [loadCatalog, verifyTableFromParams]);
 
-  // Real-time Socket.IO Listeners for customer orders & live menu edits
+  // Real-time Socket.IO + Cross-tab BroadcastChannel Listeners for customer orders & live menu edits
   useEffect(() => {
     const sock = getSocket();
-    const onOrderUpdated = (updated: Order) => {
+    const applyOrderUpdate = (updated: Order) => {
       setOrders((prev) => {
-        const exists = prev.some((o) => o.id === updated.id);
-        if (exists) return prev.map((o) => (o.id === updated.id ? updated : o));
-        return [updated, ...prev];
+        const merged = mergeOrders(prev, [updated]);
+        if (verifiedTable) {
+          try {
+            localStorage.setItem(`allen_cafe_orders_${verifiedTable.code}`, JSON.stringify(merged.slice(0, 20)));
+          } catch {
+            // ignore
+          }
+        }
+        return merged;
       });
-      showToast(`Order #${updated.orderNumber}: ${updated.status.toUpperCase()}`);
+      showToast(
+        updated.paymentStatus === 'paid'
+          ? `Order #${updated.orderNumber}: PAID — Thank you!`
+          : `Order #${updated.orderNumber}: ${updated.status.toUpperCase()}`
+      );
     };
     const onMenuUpdated = () => loadCatalog();
 
-    sock.on('order:updated', onOrderUpdated);
+    sock.on('order:updated', applyOrderUpdate);
     sock.on('menu:updated', onMenuUpdated);
+    const unsubBroadcast = subscribeOrderSync((updated) => {
+      if (!verifiedTable || !updated.tableId || updated.tableId === verifiedTable.id || updated.tableLabel === verifiedTable.label) {
+        applyOrderUpdate(updated);
+      }
+    });
+
     return () => {
-      sock.off('order:updated', onOrderUpdated);
+      sock.off('order:updated', applyOrderUpdate);
       sock.off('menu:updated', onMenuUpdated);
+      unsubBroadcast();
     };
-  }, [loadCatalog]);
+  }, [loadCatalog, verifiedTable]);
 
   // Calmly poll live order updates when tracker is open (5s interval avoids container thrashing)
   useEffect(() => {

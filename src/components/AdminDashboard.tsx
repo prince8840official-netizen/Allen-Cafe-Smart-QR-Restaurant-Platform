@@ -49,7 +49,8 @@ import {
   CustomerReview,
   IntegrationStatus,
 } from '../types';
-import { apiFetch, formatINR, getSocket, timeAgo, mergeOrders, mergeWaiterRequests } from '../lib/api';
+import { apiFetch, formatINR, getSocket, timeAgo, mergeOrders, mergeWaiterRequests, broadcastOrderSync } from '../lib/api';
+import { downloadOrderBill } from '../lib/bill';
 import { AllenCafeLogo } from './AllenCafeLogo';
 
 type Tab = 'overview' | 'orders' | 'menu' | 'tables' | 'payments' | 'analytics' | 'waiter' | 'reviews' | 'settings';
@@ -320,10 +321,15 @@ export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => 
 
   const updateOrderStatus = async (orderId: string, status: string, label?: string) => {
     setBusyOrderId(orderId);
-    // Instant optimistic UI transfer so staff see zero lag and order immediately moves to next step
-    setOrders((prev) =>
-      prev.map((o) => (o.id === orderId ? { ...o, status: status as Order['status'], updatedAt: new Date().toISOString() } : o))
-    );
+    const currentOrder = orders.find((o) => o.id === orderId);
+    const nextOrder = currentOrder
+      ? { ...currentOrder, status: status as Order['status'], updatedAt: new Date().toISOString() }
+      : null;
+    // Instant optimistic UI transfer + cross-tab broadcast so customer page updates immediately
+    if (nextOrder) {
+      setOrders((prev) => prev.map((o) => (o.id === orderId ? nextOrder : o)));
+      broadcastOrderSync(nextOrder);
+    }
     try {
       await apiFetch(`/api/admin/orders/${orderId}/status`, {
         method: 'PATCH',
@@ -344,7 +350,14 @@ export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => 
 
   const markCashOnTable = async (orderId: string) => {
     setBusyOrderId(orderId);
-    setOrders((prev) => prev.map((o) => (o.id === orderId ? { ...o, paymentStatus: 'cash_pending' } : o)));
+    const currentOrder = orders.find((o) => o.id === orderId);
+    const nextOrder = currentOrder
+      ? { ...currentOrder, paymentStatus: 'cash_pending' as Order['paymentStatus'], updatedAt: new Date().toISOString() }
+      : null;
+    if (nextOrder) {
+      setOrders((prev) => prev.map((o) => (o.id === orderId ? nextOrder : o)));
+      broadcastOrderSync(nextOrder);
+    }
     try {
       await apiFetch(`/api/admin/payments/${orderId}/cash-on-table`, { method: 'POST' });
       notify('Marked as Cash on Table (awaiting collection)');
@@ -362,7 +375,14 @@ export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => 
 
   const markCashPaid = async (orderId: string) => {
     setBusyOrderId(orderId);
-    setOrders((prev) => prev.map((o) => (o.id === orderId ? { ...o, paymentStatus: 'paid' } : o)));
+    const currentOrder = orders.find((o) => o.id === orderId);
+    const nextOrder = currentOrder
+      ? { ...currentOrder, paymentStatus: 'paid' as Order['paymentStatus'], updatedAt: new Date().toISOString() }
+      : null;
+    if (nextOrder) {
+      setOrders((prev) => prev.map((o) => (o.id === orderId ? nextOrder : o)));
+      broadcastOrderSync(nextOrder);
+    }
     try {
       await apiFetch(`/api/admin/payments/${orderId}/mark-cash-paid`, { method: 'POST' });
       notify('Cash payment confirmed & receipt updated!');
@@ -962,6 +982,19 @@ export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => 
                               </button>
                             </>
                           )}
+
+                          <button
+                            type="button"
+                            onClick={() =>
+                              downloadOrderBill(
+                                order,
+                                payments.find((p) => p.orderId === order.id)
+                              )
+                            }
+                            className="py-2.5 px-3.5 rounded-2xl bg-cream-200 hover:bg-cream-300 text-espresso-900 text-xs font-extrabold inline-flex items-center gap-1.5 transition"
+                          >
+                            <Download className="w-4 h-4" /> Bill
+                          </button>
                         </div>
                       </div>
                     );
@@ -1144,24 +1177,41 @@ export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => 
                   <th className="p-3.5">Amount</th>
                   <th className="p-3.5">Status</th>
                   <th className="p-3.5">Verified</th>
+                  <th className="p-3.5 text-right">Bill</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-cream-200">
-                {payments.map((p) => (
-                  <tr key={p.id}>
-                    <td className="p-3.5 font-mono font-bold">{p.transactionRef}</td>
-                    <td className="p-3.5 font-bold">#{p.orderNumber}</td>
-                    <td className="p-3.5">{p.tableLabel}</td>
-                    <td className="p-3.5 uppercase">{p.method}</td>
-                    <td className="p-3.5 font-bold">{formatINR(p.amountInr)}</td>
-                    <td className="p-3.5">
-                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${p.status === 'paid' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
-                        {p.status}
-                      </span>
-                    </td>
-                    <td className="p-3.5">{p.verifiedServerSide ? 'Yes' : 'Pending'}</td>
-                  </tr>
-                ))}
+                {payments.map((p) => {
+                  const matchedOrder = orders.find((o) => o.id === p.orderId);
+                  return (
+                    <tr key={p.id}>
+                      <td className="p-3.5 font-mono font-bold">{p.transactionRef}</td>
+                      <td className="p-3.5 font-bold">#{p.orderNumber}</td>
+                      <td className="p-3.5">{p.tableLabel}</td>
+                      <td className="p-3.5 uppercase">{p.method}</td>
+                      <td className="p-3.5 font-bold">{formatINR(p.amountInr)}</td>
+                      <td className="p-3.5">
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${p.status === 'paid' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
+                          {p.status}
+                        </span>
+                      </td>
+                      <td className="p-3.5">{p.verifiedServerSide ? 'Yes' : 'Pending'}</td>
+                      <td className="p-3.5 text-right">
+                        {matchedOrder ? (
+                          <button
+                            type="button"
+                            onClick={() => downloadOrderBill(matchedOrder, p)}
+                            className="px-3 py-1.5 rounded-full bg-cream-200 hover:bg-cream-300 text-espresso-900 text-[10px] font-extrabold inline-flex items-center gap-1"
+                          >
+                            <Download className="w-3 h-3" /> Download
+                          </button>
+                        ) : (
+                          <span className="text-espresso-400">—</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

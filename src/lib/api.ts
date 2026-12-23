@@ -145,3 +145,33 @@ export function mergeWaiterRequests<T extends { id: string; status: string; crea
     (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
   );
 }
+
+// Instant cross-tab sync (updates customer tab immediately when Admin updates an order/payment in another tab)
+export function broadcastOrderSync(order: { id: string; tableId?: string; status: string; paymentStatus: string; updatedAt: string }) {
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      const ch = new BroadcastChannel('allen_cafe_sync');
+      ch.postMessage({ type: 'order:updated', order });
+      ch.close();
+    }
+  } catch {
+    // ignore unsupported browsers
+  }
+}
+
+export function subscribeOrderSync(onOrder: (order: any) => void): () => void {
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      const ch = new BroadcastChannel('allen_cafe_sync');
+      ch.onmessage = (evt) => {
+        if (evt.data?.type === 'order:updated' && evt.data.order) {
+          onOrder(evt.data.order);
+        }
+      };
+      return () => ch.close();
+    }
+  } catch {
+    // ignore
+  }
+  return () => {};
+}

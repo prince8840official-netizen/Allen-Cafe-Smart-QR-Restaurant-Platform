@@ -17,9 +17,11 @@ import {
   AlertTriangle,
   Sparkles,
   XCircle,
+  Download,
 } from 'lucide-react';
 import { Order, PaymentRecord, VerifiedTable } from '../types';
 import { apiFetch, formatINR, timeAgo } from '../lib/api';
+import { downloadOrderBill } from '../lib/bill';
 
 const STAGES = [
   { key: 'received', label: 'Order Received', icon: ClipboardCheck, desc: 'Sent to Allen Cafe kitchen' },
@@ -314,31 +316,42 @@ export const OrderTrackingDrawer: React.FC<OrderTrackingDrawerProps> = ({
                         </div>
                       </div>
 
-                      {/* Actions: Pay or View Receipt */}
-                      {order.paymentStatus === 'paid' ? (
+                      {/* Actions: Pay or View Receipt + Download Bill */}
+                      <div className="flex flex-wrap gap-2">
+                        {order.paymentStatus === 'paid' ? (
+                          <button
+                            type="button"
+                            onClick={() => setReceiptOrder(order)}
+                            className="flex-1 py-2.5 px-3 rounded-full bg-forest-100 text-forest-800 font-bold text-xs flex items-center justify-center gap-1.5 hover:bg-forest-200/70 transition"
+                          >
+                            <Receipt className="w-4 h-4" />
+                            Receipt {matchingPay ? `(${matchingPay.transactionRef})` : ''}
+                          </button>
+                        ) : !isRejected ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPayingOrder(payingOrder?.id === order.id ? null : order);
+                              setPayNotice(null);
+                            }}
+                            className="flex-1 py-2.5 px-3 rounded-full bg-espresso-900 hover:bg-caramel-500 text-cream-50 font-bold text-xs flex items-center justify-center gap-1.5 transition-colors"
+                          >
+                            <CreditCard className="w-4 h-4" />
+                            {payingOrder?.id === order.id
+                              ? 'Hide Payment'
+                              : `Pay Bill • ${formatINR(order.totalInr)}`}
+                          </button>
+                        ) : null}
+
                         <button
                           type="button"
-                          onClick={() => setReceiptOrder(order)}
-                          className="w-full py-2.5 rounded-full bg-forest-100 text-forest-800 font-bold text-xs flex items-center justify-center gap-1.5 hover:bg-forest-200/70 transition"
+                          onClick={() => downloadOrderBill(order, matchingPay)}
+                          className="py-2.5 px-4 rounded-full bg-cream-200 hover:bg-cream-300 text-espresso-900 font-bold text-xs inline-flex items-center justify-center gap-1.5 transition"
                         >
-                          <Receipt className="w-4 h-4" />
-                          View Digital Receipt {matchingPay ? `(${matchingPay.transactionRef})` : ''}
+                          <Download className="w-3.5 h-3.5" />
+                          Download Bill
                         </button>
-                      ) : !isRejected ? (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setPayingOrder(payingOrder?.id === order.id ? null : order);
-                            setPayNotice(null);
-                          }}
-                          className="w-full py-2.5 rounded-full bg-espresso-900 hover:bg-caramel-500 text-cream-50 font-bold text-xs flex items-center justify-center gap-1.5 transition-colors"
-                        >
-                          <CreditCard className="w-4 h-4" />
-                          {payingOrder?.id === order.id
-                            ? 'Hide Payment Options'
-                            : `Pay Bill • ${formatINR(order.totalInr)}`}
-                        </button>
-                      ) : null}
+                      </div>
 
                       {/* Payment Panel */}
                       {payingOrder?.id === order.id && order.paymentStatus !== 'paid' && (
@@ -486,15 +499,27 @@ export const OrderTrackingDrawer: React.FC<OrderTrackingDrawerProps> = ({
                   <div className="flex gap-2">
                     <button
                       type="button"
-                      onClick={() => window.print()}
-                      className="flex-1 py-2.5 rounded-full bg-cream-200 text-espresso-900 font-bold text-xs"
+                      onClick={() =>
+                        downloadOrderBill(
+                          receiptOrder,
+                          payments.find((p) => p.orderId === receiptOrder.id)
+                        )
+                      }
+                      className="flex-1 py-2.5 rounded-full bg-caramel-500 text-white font-bold text-xs inline-flex items-center justify-center gap-1.5"
                     >
-                      Print Receipt
+                      <Download className="w-3.5 h-3.5" /> Download Bill
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => window.print()}
+                      className="py-2.5 px-4 rounded-full bg-cream-200 text-espresso-900 font-bold text-xs"
+                    >
+                      Print
                     </button>
                     <button
                       type="button"
                       onClick={() => setReceiptOrder(null)}
-                      className="flex-1 py-2.5 rounded-full bg-espresso-900 text-white font-bold text-xs"
+                      className="py-2.5 px-4 rounded-full bg-espresso-900 text-white font-bold text-xs"
                     >
                       Done
                     </button>
