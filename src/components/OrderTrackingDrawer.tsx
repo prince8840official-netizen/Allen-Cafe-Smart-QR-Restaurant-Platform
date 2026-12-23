@@ -67,6 +67,7 @@ export const OrderTrackingDrawer: React.FC<OrderTrackingDrawerProps> = ({
   const [payLoading, setPayLoading] = useState(false);
   const [payNotice, setPayNotice] = useState<{ type: 'success' | 'info' | 'error'; text: string } | null>(null);
   const [receiptOrder, setReceiptOrder] = useState<Order | null>(null);
+  const [showPreviousOrders, setShowPreviousOrders] = useState(false);
 
   const handlePay = async (order: Order) => {
     if (!verifiedTable) return;
@@ -173,10 +174,26 @@ export const OrderTrackingDrawer: React.FC<OrderTrackingDrawerProps> = ({
 
             <div className="flex-1 overflow-y-auto p-4 space-y-4">
               {(() => {
-                // Strictly show ONLY orders belonging to the customer's verified table
+                // Strictly show ONLY orders belonging to the customer's verified table, newest first
+                const hideDemo = (() => {
+                  try {
+                    return localStorage.getItem('allen_cafe_hide_demo') === '1';
+                  } catch {
+                    return false;
+                  }
+                })();
                 const tableOrders = verifiedTable
-                  ? orders.filter((o) => o.tableId === verifiedTable.id || o.tableLabel === verifiedTable.label)
+                  ? orders
+                      .filter(
+                        (o) =>
+                          (o.tableId === verifiedTable.id || o.tableLabel === verifiedTable.label) &&
+                          !(hideDemo && o.id.startsWith('ord_hist_'))
+                      )
+                      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
                   : [];
+                const recentOrder = tableOrders[0];
+                const previousOrders = tableOrders.slice(1);
+                const visibleTableOrders = showPreviousOrders ? tableOrders : recentOrder ? [recentOrder] : [];
 
                 if (!verifiedTable) {
                   return (
@@ -219,16 +236,23 @@ export const OrderTrackingDrawer: React.FC<OrderTrackingDrawerProps> = ({
                     </div>
                   );
                 }
-                return tableOrders.map((order) => {
-                  const stageIdx = STAGES.findIndex((s) => s.key === order.status);
-                  const isRejected = order.status === 'rejected';
-                  const matchingPay = payments.find((p) => p.orderId === order.id);
+                return (
+                  <>
+                    {visibleTableOrders.map((order, orderIdx) => {
+                      const stageIdx = STAGES.findIndex((s) => s.key === order.status);
+                      const isRejected = order.status === 'rejected';
+                      const matchingPay = payments.find((p) => p.orderId === order.id);
 
-                  return (
-                    <div
-                      key={order.id}
-                      className="bg-white rounded-3xl border border-cream-200 shadow-card p-4 sm:p-5 space-y-4"
-                    >
+                      return (
+                        <div
+                          key={order.id}
+                          className="bg-white rounded-3xl border border-cream-200 shadow-card p-4 sm:p-5 space-y-4"
+                        >
+                          {orderIdx === 0 && (
+                            <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-forest-100 text-forest-800 text-[10px] font-extrabold uppercase tracking-wider">
+                              Current / Most Recent Order
+                            </div>
+                          )}
                       <div className="flex items-start justify-between gap-2">
                         <div>
                           <div className="flex items-center gap-2">
@@ -465,7 +489,21 @@ export const OrderTrackingDrawer: React.FC<OrderTrackingDrawerProps> = ({
                       )}
                     </div>
                   );
-                });
+                    })}
+
+                    {previousOrders.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowPreviousOrders((v) => !v)}
+                        className="w-full py-2.5 rounded-2xl bg-white border border-cream-300 hover:border-caramel-400 text-xs font-bold text-espresso-700 transition"
+                      >
+                        {showPreviousOrders
+                          ? 'Hide Previous Orders'
+                          : `Show Previous Orders (${previousOrders.length})`}
+                      </button>
+                    )}
+                  </>
+                );
               })()}
             </div>
 

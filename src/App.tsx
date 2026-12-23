@@ -387,7 +387,31 @@ export default function App() {
       }
     );
 
+    // Native cross-tab localStorage event listener (works across tabs in every browser)
+    const onStorage = (evt: StorageEvent) => {
+      if (evt.key === 'allen_cafe_live_status' && evt.newValue) {
+        try {
+          const st = JSON.parse(evt.newValue);
+          if (typeof st?.isOpen === 'boolean') setRestaurantOpen(st.isOpen);
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      if (verifiedTable && evt.key === `allen_cafe_orders_${verifiedTable.code}` && evt.newValue) {
+        try {
+          const list = JSON.parse(evt.newValue) as Order[];
+          const mine = list.filter((o) => isOrderForTable(o, verifiedTable));
+          setOrders((prev) => mergeOrders(prev.filter((o) => isOrderForTable(o, verifiedTable)), mine));
+        } catch {
+          // ignore
+        }
+      }
+    };
+    window.addEventListener('storage', onStorage);
+
     return () => {
+      window.removeEventListener('storage', onStorage);
       sock.off('order:updated', applyOrderUpdate);
       sock.off('menu:updated', onMenuUpdated);
       sock.off('restaurant:status', onRestaurantStatus);
