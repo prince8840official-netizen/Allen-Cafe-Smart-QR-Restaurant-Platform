@@ -120,6 +120,36 @@ export default function App() {
           setMenuItems(menuRes.items);
           setGstPercent(menuRes.gstPercent || 5);
           setBackendOffline(false);
+
+          // Automatically upgrade any stale preview-* table session cached in localStorage
+          const savedRaw = localStorage.getItem('allen_cafe_table');
+          if (savedRaw) {
+            try {
+              const saved = JSON.parse(savedRaw);
+              if (saved?.code && typeof saved?.sig === 'string' && saved.sig.startsWith('preview-')) {
+                apiFetch<{ tables: PublicTableItem[] }>('/api/tables/public')
+                  .then((tblRes) => {
+                    const real = tblRes.tables?.find((t) => t.code === saved.code);
+                    if (real) {
+                      localStorage.setItem('allen_cafe_table', JSON.stringify({ code: real.code, sig: real.sig }));
+                      setVerifiedTable({
+                        id: real.id,
+                        code: real.code,
+                        label: real.label,
+                        capacity: real.capacity,
+                        zone: real.zone,
+                        sig: real.sig,
+                      });
+                      setTableError('');
+                      window.history.replaceState({}, '', `/t/${real.code}?sig=${encodeURIComponent(real.sig)}`);
+                    }
+                  })
+                  .catch(() => {});
+              }
+            } catch {
+              localStorage.removeItem('allen_cafe_table');
+            }
+          }
         } else {
           throw new Error('Empty catalog response');
         }
@@ -173,8 +203,8 @@ export default function App() {
         showToast(`Welcome to Allen Cafe! Selected ${matched.label} (preview mode).`);
       };
 
-      // If we already know the backend is offline or this is a preview QR token, apply locally
-      if (backendOffline || sig.startsWith('preview-')) {
+      // If we already know the backend is offline, apply locally
+      if (backendOffline) {
         applyPreviewTable();
         return;
       }
@@ -333,17 +363,34 @@ export default function App() {
 
   const handlePlaceOrder = async (specialInstructions: string) => {
     if (!verifiedTable) return;
-    if (backendOffline || verifiedTable.sig.startsWith('preview-')) {
+    if (backendOffline) {
       throw new Error(
         'Cannot send a live order yet: the Node.js backend API (server/index.js) is not connected on this static host. Deploy the backend and set VITE_API_URL in Vercel to enable live kitchen ordering.'
       );
     }
-    const idempotencyKey = `ord-${verifiedTable.code}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    let activeTable = verifiedTable;
+    if (activeTable.sig.startsWith('preview-')) {
+      const tblRes = await apiFetch<{ tables: PublicTableItem[] }>('/api/tables/public');
+      const real = tblRes.tables?.find((t) => t.code === activeTable.code);
+      if (!real) throw new Error('Could not verify your table. Please re-select your table from Scan Table QR.');
+      activeTable = {
+        id: real.id,
+        code: real.code,
+        label: real.label,
+        capacity: real.capacity,
+        zone: real.zone,
+        sig: real.sig,
+      };
+      setVerifiedTable(activeTable);
+      localStorage.setItem('allen_cafe_table', JSON.stringify({ code: activeTable.code, sig: activeTable.sig }));
+      window.history.replaceState({}, '', `/t/${activeTable.code}?sig=${encodeURIComponent(activeTable.sig)}`);
+    }
+    const idempotencyKey = `ord-${activeTable.code}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const res = await apiFetch<{ order: Order }>('/api/orders', {
       method: 'POST',
       body: JSON.stringify({
-        tableCode: verifiedTable.code,
-        sig: verifiedTable.sig,
+        tableCode: activeTable.code,
+        sig: activeTable.sig,
         idempotencyKey,
         specialInstructions,
         items: cart.map((ci) => ({
