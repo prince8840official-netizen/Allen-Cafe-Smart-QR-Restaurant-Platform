@@ -11,7 +11,16 @@ import multer from 'multer';
 import QRCode from 'qrcode';
 import { Server as SocketIOServer } from 'socket.io';
 import { z } from 'zod';
-import { loadDb, getDb, saveDb, nextOrderNumber, resetOrderSerialCounter, getIntegrationStatus } from './db.js';
+import {
+  loadDb,
+  getDb,
+  saveDb,
+  nextOrderNumber,
+  resetOrderSerialCounter,
+  getRestaurantStatus,
+  setRestaurantStatus,
+  getIntegrationStatus,
+} from './db.js';
 import {
   verifyPassword,
   signTableToken,
@@ -169,9 +178,14 @@ app.get('/api/health', (_req, res) => {
   res.json({
     ok: true,
     brand: 'ALLEN CAFE',
+    restaurant: getRestaurantStatus(),
     integrations: getIntegrationStatus(),
     timestamp: new Date().toISOString(),
   });
+});
+
+app.get('/api/status', (_req, res) => {
+  res.json({ restaurant: getRestaurantStatus() });
 });
 
 app.get('/api/categories', (_req, res) => {
@@ -873,6 +887,27 @@ app.get('/api/admin/orders', requireAdmin(), (_req, res) => {
 app.post('/api/admin/orders/reset-counter', requireAdmin(['admin']), (_req, res) => {
   const result = resetOrderSerialCounter();
   res.json({ ok: true, ...result, message: 'Order serial counter reset. Next order will be #AC-001.' });
+});
+
+app.post('/api/admin/restaurant/status', requireAdmin(['admin']), (req, res) => {
+  const { isOpen, clearDemoOrders } = req.body || {};
+  const result = setRestaurantStatus({
+    isOpen: typeof isOpen === 'boolean' ? isOpen : true,
+    mode: isOpen ? 'live' : 'closed',
+    clearDemoOrders: Boolean(clearDemoOrders),
+  });
+  io.emit('restaurant:status', result.status);
+  res.json({
+    ok: true,
+    restaurant: result.status,
+    clearedCount: result.clearedCount,
+    nextOrderSeq: result.nextOrderSeq,
+    message: result.status.isOpen
+      ? clearDemoOrders
+        ? `Restaurant is now LIVE! Cleared ${result.clearedCount} demo orders & reset counter to #AC-001.`
+        : 'Restaurant is now LIVE and accepting orders!'
+      : 'Restaurant is now CLOSED for new orders.',
+  });
 });
 
 app.patch('/api/admin/orders/:id/status', requireAdmin(), (req, res) => {

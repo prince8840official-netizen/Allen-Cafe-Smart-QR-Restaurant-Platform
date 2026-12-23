@@ -67,6 +67,14 @@ export default function App() {
   const [tableError, setTableError] = useState('');
   const [qrHubOpen, setQrHubOpen] = useState(false);
   const [backendOffline, setBackendOffline] = useState(false);
+  const [restaurantOpen, setRestaurantOpen] = useState<boolean>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('allen_cafe_live_status') || 'null');
+      return saved ? Boolean(saved.isOpen) : true;
+    } catch {
+      return true;
+    }
+  });
 
   // Cart & Favorites
   const [cart, setCart] = useState<CartItem[]>(() => {
@@ -364,15 +372,25 @@ export default function App() {
 
     sock.on('order:updated', applyOrderUpdate);
     sock.on('menu:updated', onMenuUpdated);
-    const unsubBroadcast = subscribeOrderSync((updated) => {
-      if (verifiedTable && isOrderForTable(updated, verifiedTable)) {
-        applyOrderUpdate(updated);
+    const onRestaurantStatus = (st: { isOpen: boolean }) => {
+      if (typeof st?.isOpen === 'boolean') setRestaurantOpen(st.isOpen);
+    };
+    sock.on('restaurant:status', onRestaurantStatus);
+    const unsubBroadcast = subscribeOrderSync(
+      (updated) => {
+        if (verifiedTable && isOrderForTable(updated, verifiedTable)) {
+          applyOrderUpdate(updated);
+        }
+      },
+      (st) => {
+        if (typeof st?.isOpen === 'boolean') setRestaurantOpen(st.isOpen);
       }
-    });
+    );
 
     return () => {
       sock.off('order:updated', applyOrderUpdate);
       sock.off('menu:updated', onMenuUpdated);
+      sock.off('restaurant:status', onRestaurantStatus);
       unsubBroadcast();
     };
   }, [loadCatalog, verifiedTable, isOrderForTable]);
@@ -453,6 +471,9 @@ export default function App() {
 
   const handlePlaceOrder = async (specialInstructions: string) => {
     if (!verifiedTable) return;
+    if (!restaurantOpen) {
+      throw new Error('Allen Cafe is currently closed for new orders. Please check back when the restaurant goes live!');
+    }
     if (backendOffline) {
       throw new Error(
         'Cannot send a live order yet: the Node.js backend API (server/index.js) is not connected on this static host. Deploy the backend and set VITE_API_URL in Vercel to enable live kitchen ordering.'
@@ -676,6 +697,17 @@ export default function App() {
       {/* =================================================================== */}
       {/* TABLE WELCOME OR TAMPER ERROR BANNER                                */}
       {/* =================================================================== */}
+      {!restaurantOpen && (
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-3">
+          <div className="px-4 py-2.5 rounded-2xl bg-rose-50 border border-rose-300 text-rose-900 text-xs font-semibold flex items-center gap-2">
+            <span className="w-2.5 h-2.5 rounded-full bg-rose-500 shrink-0" />
+            <span>
+              <strong>Allen Cafe is currently closed</strong> for new orders. Feel free to browse our menu and play games until we open!
+            </span>
+          </div>
+        </div>
+      )}
+
       {backendOffline && (
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-3">
           <div className="px-4 py-2.5 rounded-2xl bg-amber-50 border border-amber-300/80 text-amber-900 text-xs flex flex-wrap items-center justify-between gap-2">

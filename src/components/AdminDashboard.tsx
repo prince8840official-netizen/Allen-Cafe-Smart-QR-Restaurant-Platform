@@ -49,7 +49,16 @@ import {
   CustomerReview,
   IntegrationStatus,
 } from '../types';
-import { apiFetch, formatINR, getSocket, timeAgo, mergeOrders, mergeWaiterRequests, broadcastOrderSync } from '../lib/api';
+import {
+  apiFetch,
+  formatINR,
+  getSocket,
+  timeAgo,
+  mergeOrders,
+  mergeWaiterRequests,
+  broadcastOrderSync,
+  broadcastRestaurantStatus,
+} from '../lib/api';
 import { downloadOrderBill } from '../lib/bill';
 import { AllenCafeLogo } from './AllenCafeLogo';
 
@@ -116,6 +125,14 @@ export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => 
   const [autoSync, setAutoSync] = useState(true);
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
   const [nextOrderSeq, setNextOrderSeq] = useState<number>(1);
+  const [restaurantOpen, setRestaurantOpen] = useState<boolean>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('allen_cafe_live_status') || 'null');
+      return saved ? Boolean(saved.isOpen) : true;
+    } catch {
+      return true;
+    }
+  });
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
   const seenOrderIdsRef = useRef<Set<string> | null>(null);
@@ -174,7 +191,24 @@ export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => 
       if (ovRes.integrations?.database?.ephemeral) {
         setAutoSync(false);
       }
-      setOrders((prev) => mergeOrders(prev, ordRes.orders || []));
+      // Merge with cached admin orders so completed orders stay saved across refreshes (never revert 7 -> 5!)
+      let cachedOrders: Order[] = [];
+      try {
+        cachedOrders = JSON.parse(localStorage.getItem('allen_cafe_admin_orders') || '[]');
+      } catch {
+        cachedOrders = [];
+      }
+      const hiddenDemo = localStorage.getItem('allen_cafe_hide_demo') === '1';
+      const incoming = (ordRes.orders || []).filter((o: Order) => !(hiddenDemo && o.id.startsWith('ord_hist_')));
+      setOrders((prev) => {
+        const merged = mergeOrders(mergeOrders(prev, cachedOrders), incoming);
+        try {
+          localStorage.setItem('allen_cafe_admin_orders', JSON.stringify(merged.slice(0, 150)));
+        } catch {
+          // ignore
+        }
+        return merged;
+      });
       if (typeof ordRes.nextOrderSeq === 'number') setNextOrderSeq(ordRes.nextOrderSeq);
       setMenuItems(menuRes.items);
       setCategories(catRes.categories);
@@ -237,7 +271,17 @@ export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => 
         seenWaiterIdsRef.current = new Set(incomingWaiters.map((w) => w.id));
       }
 
-      setOrders((prev) => mergeOrders(prev, incomingOrders));
+      const hiddenDemo = localStorage.getItem('allen_cafe_hide_demo') === '1';
+      const filteredIncoming = incomingOrders.filter((o) => !(hiddenDemo && o.id.startsWith('ord_hist_')));
+      setOrders((prev) => {
+        const merged = mergeOrders(prev, filteredIncoming);
+        try {
+          localStorage.setItem('allen_cafe_admin_orders', JSON.stringify(merged.slice(0, 150)));
+        } catch {
+          // ignore
+        }
+        return merged;
+      });
       if (typeof (ordRes as any).nextOrderSeq === 'number') setNextOrderSeq((ordRes as any).nextOrderSeq);
       setWaiterReqs((prev) => mergeWaiterRequests(prev, incomingWaiters));
       setKpis((prev: any) => prev || ovRes.kpis);
@@ -316,6 +360,44 @@ export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => 
     }
   };
 
+  const toggleRestaurantLive = async (openNow: boolean, clearDemo = false) => {
+    if (clearDemo && !window.confirm('Go Live Fresh? This clears the 5 demo orders and resets your live serial counter to #AC-001.')) {
+      return;
+    }
+    try {
+      const res = await apiFetch('/api/admin/restaurant/status', {
+        method: 'POST',
+        body: JSON.stringify({ isOpen: openNow, clearDemoOrders: clearDemo }),
+      });
+      setRestaurantOpen(openNow);
+      broadcastRestaurantStatus(res.restaurant || { isOpen: openNow });
+      if (clearDemo) {
+        localStorage.setItem('allen_cafe_hide_demo', '1');
+        setOrders((prev) => {
+          const cleaned = prev.filter((o) => !o.id.startsWith('ord_hist_'));
+          try {
+            localStorage.setItem('allen_cafe_admin_orders', JSON.stringify(cleaned));
+          } catch {
+            // ignore
+          }
+          return cleaned;
+        });
+        setPayments((prev) => prev.filter((p) => !p.id.startsWith('pay_hist_')));
+        setNextOrderSeq(1);
+      }
+      notify(res.message);
+    } catch (err: any) {
+      setRestaurantOpen(openNow);
+      broadcastRestaurantStatus({ isOpen: openNow });
+      if (clearDemo) {
+        localStorage.setItem('allen_cafe_hide_demo', '1');
+        setOrders((prev) => prev.filter((o) => !o.id.startsWith('ord_hist_')));
+        setNextOrderSeq(1);
+      }
+      notify(err.message || (openNow ? 'Restaurant is now LIVE!' : 'Restaurant is now CLOSED.'));
+    }
+  };
+
   const handleLogout = () => {
     localStorage.removeItem('allen_cafe_admin_token');
     setToken(null);
@@ -330,7 +412,15 @@ export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => 
       : null;
     // Instant optimistic UI transfer + cross-tab broadcast so customer page updates immediately
     if (nextOrder) {
-      setOrders((prev) => prev.map((o) => (o.id === orderId ? nextOrder : o)));
+      setOrders((prev) => {
+        const updated = prev.map((o) => (o.id === orderId ? nextOrder : o));
+        try {
+          localStorage.setItem('allen_cafe_admin_orders', JSON.stringify(updated.slice(0, 150)));
+        } catch {
+          // ignore
+        }
+        return updated;
+      });
       broadcastOrderSync(nextOrder);
     }
     try {
@@ -358,7 +448,15 @@ export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => 
       ? { ...currentOrder, paymentStatus: 'cash_pending' as Order['paymentStatus'], updatedAt: new Date().toISOString() }
       : null;
     if (nextOrder) {
-      setOrders((prev) => prev.map((o) => (o.id === orderId ? nextOrder : o)));
+      setOrders((prev) => {
+        const updated = prev.map((o) => (o.id === orderId ? nextOrder : o));
+        try {
+          localStorage.setItem('allen_cafe_admin_orders', JSON.stringify(updated.slice(0, 150)));
+        } catch {
+          // ignore
+        }
+        return updated;
+      });
       broadcastOrderSync(nextOrder);
     }
     try {
@@ -383,7 +481,15 @@ export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => 
       ? { ...currentOrder, paymentStatus: 'paid' as Order['paymentStatus'], updatedAt: new Date().toISOString() }
       : null;
     if (nextOrder) {
-      setOrders((prev) => prev.map((o) => (o.id === orderId ? nextOrder : o)));
+      setOrders((prev) => {
+        const updated = prev.map((o) => (o.id === orderId ? nextOrder : o));
+        try {
+          localStorage.setItem('allen_cafe_admin_orders', JSON.stringify(updated.slice(0, 150)));
+        } catch {
+          // ignore
+        }
+        return updated;
+      });
       broadcastOrderSync(nextOrder);
     }
     try {
@@ -654,6 +760,30 @@ export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => 
             <p className="text-xs text-espresso-600">Real-time kitchen & operations control panel</p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {/* GO LIVE / CLOSE RESTAURANT CONTROL */}
+            <button
+              type="button"
+              onClick={() => toggleRestaurantLive(!restaurantOpen, false)}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-[11px] font-extrabold border shadow-sm transition ${
+                restaurantOpen
+                  ? 'bg-forest-800 text-cream-50 border-forest-900 hover:bg-forest-700'
+                  : 'bg-rose-600 text-white border-rose-700 hover:bg-rose-500'
+              }`}
+              title="Open or close restaurant for incoming customer orders"
+            >
+              <span className={`w-2 h-2 rounded-full ${restaurantOpen ? 'bg-emerald-400 animate-pulse' : 'bg-white'}`} />
+              {restaurantOpen ? 'RESTAURANT LIVE' : 'RESTAURANT CLOSED'}
+            </button>
+            {user?.role === 'admin' && (
+              <button
+                type="button"
+                onClick={() => toggleRestaurantLive(true, true)}
+                className="px-3 py-1.5 rounded-full bg-caramel-500 hover:bg-caramel-600 text-white text-[11px] font-extrabold shadow-sm transition"
+                title="Clear demo orders and start live service fresh at #AC-001"
+              >
+                Go Live Fresh (#001)
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setAutoSync((s) => !s)}

@@ -91,6 +91,39 @@ export function resetOrderSerialCounter() {
   return { nextOrderSeq: 1, orderDate: db.meta.lastSerialDate };
 }
 
+export function getRestaurantStatus() {
+  const db = getDb();
+  if (!db.meta) db.meta = {};
+  if (!db.meta.restaurantStatus) {
+    db.meta.restaurantStatus = { isOpen: true, mode: 'live', openedAt: new Date().toISOString() };
+  }
+  return db.meta.restaurantStatus;
+}
+
+export function setRestaurantStatus({ isOpen, mode, clearDemoOrders = false }) {
+  const db = getDb();
+  if (!db.meta) db.meta = {};
+  const prev = getRestaurantStatus();
+  const next = {
+    isOpen: typeof isOpen === 'boolean' ? isOpen : prev.isOpen,
+    mode: mode || prev.mode,
+    openedAt: isOpen ? new Date().toISOString() : prev.openedAt,
+  };
+  db.meta.restaurantStatus = next;
+
+  let clearedCount = 0;
+  if (clearDemoOrders) {
+    const before = (db.orders || []).length;
+    db.orders = (db.orders || []).filter((o) => !String(o.id || '').startsWith('ord_hist_'));
+    db.payments = (db.payments || []).filter((p) => !String(p.id || '').startsWith('pay_hist_'));
+    clearedCount = before - db.orders.length;
+    db.meta.lastSerialDate = getTodayDateKey();
+    db.meta.nextOrderSeq = 1;
+  }
+  saveDb();
+  return { status: next, clearedCount, nextOrderSeq: db.meta.nextOrderSeq || 1 };
+}
+
 export function getIntegrationStatus() {
   const supabaseConfigured = Boolean(
     process.env.SUPABASE_URL &&

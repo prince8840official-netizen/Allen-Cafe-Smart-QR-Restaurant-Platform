@@ -147,7 +147,25 @@ export function mergeWaiterRequests<T extends { id: string; status: string; crea
 }
 
 // Instant cross-tab sync (updates customer tab immediately when Admin updates an order/payment in another tab)
-export function broadcastOrderSync(order: { id: string; tableId?: string; status: string; paymentStatus: string; updatedAt: string }) {
+export function broadcastOrderSync(order: { id: string; tableId?: string; tableLabel?: string; status: string; paymentStatus: string; updatedAt: string }) {
+  // Persist straight into the table's localStorage cache so even unopened/reloaded customer tabs see the exact update immediately
+  try {
+    const tableNum = (order.tableLabel || order.tableId || '').replace(/\D+/g, '').padStart(2, '0');
+    if (tableNum && tableNum !== '00') {
+      const cacheKey = `allen_cafe_orders_table-${tableNum}`;
+      const existingRaw = localStorage.getItem(cacheKey);
+      if (existingRaw) {
+        const list = JSON.parse(existingRaw);
+        if (Array.isArray(list)) {
+          const updatedList = list.map((o: any) => (o.id === order.id ? { ...o, ...order } : o));
+          localStorage.setItem(cacheKey, JSON.stringify(updatedList));
+        }
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+
   try {
     if (typeof BroadcastChannel !== 'undefined') {
       const ch = new BroadcastChannel('allen_cafe_sync');
@@ -159,13 +177,31 @@ export function broadcastOrderSync(order: { id: string; tableId?: string; status
   }
 }
 
-export function subscribeOrderSync(onOrder: (order: any) => void): () => void {
+export function broadcastRestaurantStatus(status: { isOpen: boolean; mode?: string; openedAt?: string | null }) {
+  try {
+    localStorage.setItem('allen_cafe_live_status', JSON.stringify(status));
+    if (typeof BroadcastChannel !== 'undefined') {
+      const ch = new BroadcastChannel('allen_cafe_sync');
+      ch.postMessage({ type: 'restaurant:status', status });
+      ch.close();
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function subscribeOrderSync(
+  onOrder: (order: any) => void,
+  onStatus?: (status: { isOpen: boolean }) => void
+): () => void {
   try {
     if (typeof BroadcastChannel !== 'undefined') {
       const ch = new BroadcastChannel('allen_cafe_sync');
       ch.onmessage = (evt) => {
         if (evt.data?.type === 'order:updated' && evt.data.order) {
           onOrder(evt.data.order);
+        } else if (evt.data?.type === 'restaurant:status' && evt.data.status && onStatus) {
+          onStatus(evt.data.status);
         }
       };
       return () => ch.close();
