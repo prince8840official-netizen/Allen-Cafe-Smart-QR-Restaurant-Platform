@@ -183,29 +183,45 @@ export default function App() {
       });
   }, []);
 
+  const isOrderForTable = useCallback((o: Pick<Order, 'tableId' | 'tableLabel'>, tbl: VerifiedTable) => {
+    return o.tableId === tbl.id || o.tableLabel === tbl.label;
+  }, []);
+
   const loadTableOrders = useCallback(async (tbl: VerifiedTable | null) => {
-    if (!tbl) return;
+    if (!tbl) {
+      setOrders([]);
+      setPayments([]);
+      return;
+    }
     const cacheKey = `allen_cafe_orders_${tbl.code}`;
 
-    // Hydrate cached orders immediately so Track Order never flashes empty
+    // Hydrate cached orders strictly belonging to THIS table only
     try {
       const cachedRaw = localStorage.getItem(cacheKey);
       if (cachedRaw) {
-        const cached = JSON.parse(cachedRaw) as Order[];
-        if (Array.isArray(cached) && cached.length > 0) {
-          setOrders((prev) => mergeOrders(prev, cached));
+        const cached = (JSON.parse(cachedRaw) as Order[]).filter((o) => isOrderForTable(o, tbl));
+        if (cached.length > 0) {
+          setOrders((prev) => mergeOrders(prev.filter((o) => isOrderForTable(o, tbl)), cached));
+        } else {
+          setOrders((prev) => prev.filter((o) => isOrderForTable(o, tbl)));
         }
+      } else {
+        setOrders((prev) => prev.filter((o) => isOrderForTable(o, tbl)));
       }
     } catch {
-      // ignore corrupted cache
+      setOrders((prev) => prev.filter((o) => isOrderForTable(o, tbl)));
     }
 
     try {
       const res = await apiFetch<{ orders: Order[]; payments: PaymentRecord[] }>(
         `/api/orders/table?tableCode=${encodeURIComponent(tbl.code)}&sig=${encodeURIComponent(tbl.sig)}`
       );
+      const serverTableOrders = (res.orders || []).filter((o) => isOrderForTable(o, tbl));
       setOrders((prev) => {
-        const merged = mergeOrders(prev, res.orders || []);
+        const merged = mergeOrders(
+          prev.filter((o) => isOrderForTable(o, tbl)),
+          serverTableOrders
+        );
         try {
           localStorage.setItem(cacheKey, JSON.stringify(merged.slice(0, 20)));
         } catch {
@@ -214,12 +230,14 @@ export default function App() {
         return merged;
       });
       if (res.payments?.length) {
-        setPayments(res.payments);
+        setPayments(res.payments.filter((p) => p.tableId === tbl.id || p.tableLabel === tbl.label));
+      } else {
+        setPayments((prev) => prev.filter((p) => p.tableId === tbl.id || p.tableLabel === tbl.label));
       }
     } catch {
-      // keep cached orders visible on temporary network / cold-start error
+      // keep strictly this table's cached orders visible on temporary network / cold-start error
     }
-  }, []);
+  }, [isOrderForTable]);
 
   const verifyTableFromParams = useCallback(
     async (tableCode: string, sig: string, updateUrl = false, fallbackMeta?: PublicTableItem) => {
@@ -242,6 +260,8 @@ export default function App() {
           zone: matched.zone,
           sig: matched.sig,
         });
+        setOrders((prev) => prev.filter((o) => o.tableId === matched.id || o.tableLabel === matched.label));
+        setPayments((prev) => prev.filter((p) => p.tableId === matched.id || p.tableLabel === matched.label));
         localStorage.setItem('allen_cafe_table', JSON.stringify({ code: matched.code, sig: matched.sig }));
         if (updateUrl) {
           window.history.replaceState({}, '', `/t/${matched.code}?sig=${encodeURIComponent(matched.sig)}`);
@@ -259,14 +279,18 @@ export default function App() {
         const res = await apiFetch<{ valid: boolean; table: VerifiedTable; welcomeMessage: string }>(
           `/api/tables/verify?tableCode=${encodeURIComponent(tableCode)}&sig=${encodeURIComponent(sig)}`
         );
-        setVerifiedTable(res.table);
-        localStorage.setItem('allen_cafe_table', JSON.stringify({ code: res.table.code, sig: res.table.sig }));
+        const nextTbl = res.table;
+        setVerifiedTable(nextTbl);
+        // Immediately isolate orders to the newly verified table (never show a previous table's orders)
+        setOrders((prev) => prev.filter((o) => o.tableId === nextTbl.id || o.tableLabel === nextTbl.label));
+        setPayments((prev) => prev.filter((p) => p.tableId === nextTbl.id || p.tableLabel === nextTbl.label));
+        localStorage.setItem('allen_cafe_table', JSON.stringify({ code: nextTbl.code, sig: nextTbl.sig }));
         if (updateUrl) {
-          window.history.replaceState({}, '', `/t/${res.table.code}?sig=${encodeURIComponent(res.table.sig)}`);
+          window.history.replaceState({}, '', `/t/${nextTbl.code}?sig=${encodeURIComponent(nextTbl.sig)}`);
         }
         showToast(res.welcomeMessage);
-        loadTableOrders(res.table);
-        getSocket().emit('table:subscribe', { tableCode: res.table.code, sig: res.table.sig });
+        loadTableOrders(nextTbl);
+        getSocket().emit('table:subscribe', { tableCode: nextTbl.code, sig: nextTbl.sig });
       } catch (err: any) {
         // Only treat 403 as a real HMAC tamper error when the API actually returned a JSON error payload
         const hasRealServerError = Boolean(err?.data?.error);
@@ -313,18 +337,20 @@ export default function App() {
     }
   }, [loadCatalog, verifyTableFromParams]);
 
-  // Real-time Socket.IO + Cross-tab BroadcastChannel Listeners for customer orders & live menu edits
+  // Real-time Socket.IO + Cross-tab BroadcastChannel Listeners (strictly scoped to current table!)
   useEffect(() => {
     const sock = getSocket();
     const applyOrderUpdate = (updated: Order) => {
+      if (!verifiedTable || !isOrderForTable(updated, verifiedTable)) return;
       setOrders((prev) => {
-        const merged = mergeOrders(prev, [updated]);
-        if (verifiedTable) {
-          try {
-            localStorage.setItem(`allen_cafe_orders_${verifiedTable.code}`, JSON.stringify(merged.slice(0, 20)));
-          } catch {
-            // ignore
-          }
+        const merged = mergeOrders(
+          prev.filter((o) => isOrderForTable(o, verifiedTable)),
+          [updated]
+        );
+        try {
+          localStorage.setItem(`allen_cafe_orders_${verifiedTable.code}`, JSON.stringify(merged.slice(0, 20)));
+        } catch {
+          // ignore
         }
         return merged;
       });
@@ -339,7 +365,7 @@ export default function App() {
     sock.on('order:updated', applyOrderUpdate);
     sock.on('menu:updated', onMenuUpdated);
     const unsubBroadcast = subscribeOrderSync((updated) => {
-      if (!verifiedTable || !updated.tableId || updated.tableId === verifiedTable.id || updated.tableLabel === verifiedTable.label) {
+      if (verifiedTable && isOrderForTable(updated, verifiedTable)) {
         applyOrderUpdate(updated);
       }
     });
@@ -349,7 +375,7 @@ export default function App() {
       sock.off('menu:updated', onMenuUpdated);
       unsubBroadcast();
     };
-  }, [loadCatalog, verifiedTable]);
+  }, [loadCatalog, verifiedTable, isOrderForTable]);
 
   // Calmly poll live order updates when tracker is open (5s interval avoids container thrashing)
   useEffect(() => {

@@ -172,40 +172,54 @@ export const OrderTrackingDrawer: React.FC<OrderTrackingDrawerProps> = ({
             </div>
 
             <div className="flex-1 overflow-y-auto p-4 space-y-4">
-              {!verifiedTable ? (
-                <div className="text-center py-14 px-6">
-                  <QrHint onOpenTableSelector={onOpenTableSelector} />
-                </div>
-              ) : backendOffline ? (
-                <div className="bg-amber-50 border border-amber-300/80 rounded-3xl p-6 text-center space-y-3 mt-4">
-                  <div className="w-12 h-12 mx-auto rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center">
-                    <AlertTriangle className="w-6 h-6" />
-                  </div>
-                  <h3 className="font-display font-bold text-xl text-espresso-900">
-                    Live Order Tracking Not Connected
-                  </h3>
-                  <p className="text-xs text-espresso-700 leading-relaxed">
-                    You selected <strong>{verifiedTable.label}</strong>, but this Vercel site is currently running in <strong>static preview mode</strong> without the Node.js + Socket.IO backend (<code className="font-mono">server/index.js</code>).
-                  </p>
-                  <div className="bg-white/90 border border-amber-200 rounded-2xl p-3.5 text-left text-[11px] text-espresso-800 space-y-1.5">
-                    <div className="font-bold text-espresso-900">To activate live orders &amp; tracking:</div>
-                    <div>1. Deploy this repo&apos;s <code className="font-mono">server/index.js</code> on Render / Railway (<code className="font-mono">render.yaml</code> included).</div>
-                    <div>2. Add <code className="font-mono">VITE_API_URL=https://your-backend-url</code> in Vercel Environment Variables and redeploy.</div>
-                  </div>
-                  <p className="text-[11px] text-amber-900/80">
-                    Until connected, Allen Cafe does not simulate fake orders or pretend they reached the kitchen.
-                  </p>
-                </div>
-              ) : orders.length === 0 ? (
-                <div className="text-center py-14 px-6">
-                  <ChefHat className="w-12 h-12 mx-auto text-espresso-400 mb-3" />
-                  <h3 className="font-display font-bold text-xl text-espresso-900">No orders yet</h3>
-                  <p className="text-sm text-espresso-600 mt-1">
-                    Place your first order from {verifiedTable.label} and watch it come alive right here!
-                  </p>
-                </div>
-              ) : (
-                orders.map((order) => {
+              {(() => {
+                // Strictly show ONLY orders belonging to the customer's verified table
+                const tableOrders = verifiedTable
+                  ? orders.filter((o) => o.tableId === verifiedTable.id || o.tableLabel === verifiedTable.label)
+                  : [];
+
+                if (!verifiedTable) {
+                  return (
+                    <div className="text-center py-14 px-6">
+                      <QrHint onOpenTableSelector={onOpenTableSelector} />
+                    </div>
+                  );
+                }
+                if (backendOffline) {
+                  return (
+                    <div className="bg-amber-50 border border-amber-300/80 rounded-3xl p-6 text-center space-y-3 mt-4">
+                      <div className="w-12 h-12 mx-auto rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center">
+                        <AlertTriangle className="w-6 h-6" />
+                      </div>
+                      <h3 className="font-display font-bold text-xl text-espresso-900">
+                        Live Order Tracking Not Connected
+                      </h3>
+                      <p className="text-xs text-espresso-700 leading-relaxed">
+                        You selected <strong>{verifiedTable.label}</strong>, but this Vercel site is currently running in <strong>static preview mode</strong> without the Node.js + Socket.IO backend (<code className="font-mono">server/index.js</code>).
+                      </p>
+                      <div className="bg-white/90 border border-amber-200 rounded-2xl p-3.5 text-left text-[11px] text-espresso-800 space-y-1.5">
+                        <div className="font-bold text-espresso-900">To activate live orders &amp; tracking:</div>
+                        <div>1. Deploy this repo&apos;s <code className="font-mono">server/index.js</code> on Render / Railway (<code className="font-mono">render.yaml</code> included).</div>
+                        <div>2. Add <code className="font-mono">VITE_API_URL=https://your-backend-url</code> in Vercel Environment Variables and redeploy.</div>
+                      </div>
+                      <p className="text-[11px] text-amber-900/80">
+                        Until connected, Allen Cafe does not simulate fake orders or pretend they reached the kitchen.
+                      </p>
+                    </div>
+                  );
+                }
+                if (tableOrders.length === 0) {
+                  return (
+                    <div className="text-center py-14 px-6">
+                      <ChefHat className="w-12 h-12 mx-auto text-espresso-400 mb-3" />
+                      <h3 className="font-display font-bold text-xl text-espresso-900">No orders yet</h3>
+                      <p className="text-sm text-espresso-600 mt-1">
+                        Place your first order from {verifiedTable.label} and watch it come alive right here!
+                      </p>
+                    </div>
+                  );
+                }
+                return tableOrders.map((order) => {
                   const stageIdx = STAGES.findIndex((s) => s.key === order.status);
                   const isRejected = order.status === 'rejected';
                   const matchingPay = payments.find((p) => p.orderId === order.id);
@@ -451,8 +465,8 @@ export const OrderTrackingDrawer: React.FC<OrderTrackingDrawerProps> = ({
                       )}
                     </div>
                   );
-                })
-              )}
+                });
+              })()}
             </div>
 
             {/* Digital Receipt Modal */}
