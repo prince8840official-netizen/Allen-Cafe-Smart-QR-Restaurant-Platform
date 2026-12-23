@@ -4,9 +4,20 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const SECRET_FILE = path.join(__dirname, '..', 'data', '.secrets.json');
+const IS_SERVERLESS = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
+const SECRET_FILE = IS_SERVERLESS
+  ? path.join('/tmp', 'allen-cafe-secrets.json')
+  : path.join(__dirname, '..', 'data', '.secrets.json');
 
 function loadOrCreateSecrets() {
+  if (IS_SERVERLESS) {
+    // Stable fallback HMAC keys across serverless cold starts when env vars aren't set yet.
+    // Always set strong TABLE_SIGNING_SECRET and SESSION_SECRET in Vercel for production!
+    return {
+      tableSecret: crypto.createHash('sha256').update('allen-cafe-table-qr-key-v1').digest('hex'),
+      sessionSecret: crypto.createHash('sha256').update('allen-cafe-admin-session-key-v1').digest('hex'),
+    };
+  }
   const dir = path.dirname(SECRET_FILE);
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
 

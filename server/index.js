@@ -27,7 +27,10 @@ import { attachGameEngine } from './games.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.join(__dirname, '..');
-const UPLOADS_DIR = path.join(ROOT_DIR, 'public', 'uploads');
+const IS_SERVERLESS = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
+const UPLOADS_DIR = IS_SERVERLESS
+  ? path.join('/tmp', 'allen-cafe-uploads')
+  : path.join(ROOT_DIR, 'public', 'uploads');
 const DIST_DIR = path.join(ROOT_DIR, 'dist');
 if (!fs.existsSync(UPLOADS_DIR)) fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 
@@ -1071,7 +1074,7 @@ app.patch('/api/admin/reviews/:id', requireAdmin(['admin', 'staff']), (req, res)
 });
 
 // Production Static SPA Serving
-if (fs.existsSync(DIST_DIR)) {
+if (!IS_SERVERLESS && fs.existsSync(DIST_DIR)) {
   app.use(express.static(DIST_DIR));
   app.get('*', (req, res, next) => {
     if (req.path.startsWith('/api') || req.path.startsWith('/socket.io')) return next();
@@ -1079,10 +1082,15 @@ if (fs.existsSync(DIST_DIR)) {
   });
 }
 
-server.listen(PORT, '0.0.0.0', () => {
-  console.log(`\n☕ ALLEN CAFE Server running at http://localhost:${PORT}`);
-  const status = getIntegrationStatus();
-  console.log(`   Database : ${status.database.mode}`);
-  console.log(`   Realtime : ${status.realtime.mode} (${status.realtime.status})`);
-  console.log(`   Payments : Razorpay configured = ${status.payments.configured} (Cash at Counter enabled)\n`);
-});
+if (!IS_SERVERLESS) {
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`\n☕ ALLEN CAFE Server running at http://localhost:${PORT}`);
+    const status = getIntegrationStatus();
+    console.log(`   Database : ${status.database.mode}`);
+    console.log(`   Realtime : ${status.realtime.mode} (${status.realtime.status})`);
+    console.log(`   Payments : Razorpay configured = ${status.payments.configured} (Cash at Counter enabled)\n`);
+  });
+}
+
+export { app };
+export default app;

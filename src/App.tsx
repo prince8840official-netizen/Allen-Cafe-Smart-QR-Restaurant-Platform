@@ -258,6 +258,15 @@ export default function App() {
     };
   }, [loadCatalog]);
 
+  // Poll live order updates when tracker is open (supports Vercel serverless where WebSockets aren't persistent)
+  useEffect(() => {
+    if (!trackingOpen || !verifiedTable || backendOffline) return;
+    const id = window.setInterval(() => {
+      loadTableOrders(verifiedTable);
+    }, 4000);
+    return () => window.clearInterval(id);
+  }, [trackingOpen, verifiedTable, backendOffline, loadTableOrders]);
+
   // Popstate for Admin / Storefront navigation
   useEffect(() => {
     const onPop = () => setRoute(window.location.pathname.startsWith('/admin') ? 'admin' : 'home');
