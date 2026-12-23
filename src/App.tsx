@@ -35,7 +35,7 @@ import {
   Order,
   PaymentRecord,
 } from './types';
-import { apiFetch, getSocket } from './lib/api';
+import { apiFetch, getSocket, mergeOrders } from './lib/api';
 import { FALLBACK_CATEGORIES, FALLBACK_MENU_ITEMS } from './lib/fallbackData';
 import { AllenCafeLogo } from './components/AllenCafeLogo';
 import { MenuCard } from './components/MenuCard';
@@ -164,14 +164,39 @@ export default function App() {
 
   const loadTableOrders = useCallback(async (tbl: VerifiedTable | null) => {
     if (!tbl) return;
+    const cacheKey = `allen_cafe_orders_${tbl.code}`;
+
+    // Hydrate cached orders immediately so Track Order never flashes empty
+    try {
+      const cachedRaw = localStorage.getItem(cacheKey);
+      if (cachedRaw) {
+        const cached = JSON.parse(cachedRaw) as Order[];
+        if (Array.isArray(cached) && cached.length > 0) {
+          setOrders((prev) => mergeOrders(prev, cached));
+        }
+      }
+    } catch {
+      // ignore corrupted cache
+    }
+
     try {
       const res = await apiFetch<{ orders: Order[]; payments: PaymentRecord[] }>(
         `/api/orders/table?tableCode=${encodeURIComponent(tbl.code)}&sig=${encodeURIComponent(tbl.sig)}`
       );
-      setOrders(res.orders);
-      setPayments(res.payments);
+      setOrders((prev) => {
+        const merged = mergeOrders(prev, res.orders || []);
+        try {
+          localStorage.setItem(cacheKey, JSON.stringify(merged.slice(0, 20)));
+        } catch {
+          // ignore quota error
+        }
+        return merged;
+      });
+      if (res.payments?.length) {
+        setPayments(res.payments);
+      }
     } catch {
-      // ignore
+      // keep cached orders visible on temporary network / cold-start error
     }
   }, []);
 
@@ -288,12 +313,13 @@ export default function App() {
     };
   }, [loadCatalog]);
 
-  // Poll live order updates when tracker is open (supports Vercel serverless where WebSockets aren't persistent)
+  // Calmly poll live order updates when tracker is open (5s interval avoids container thrashing)
   useEffect(() => {
     if (!trackingOpen || !verifiedTable || backendOffline) return;
+    loadTableOrders(verifiedTable);
     const id = window.setInterval(() => {
       loadTableOrders(verifiedTable);
-    }, 4000);
+    }, 5000);
     return () => window.clearInterval(id);
   }, [trackingOpen, verifiedTable, backendOffline, loadTableOrders]);
 
@@ -403,7 +429,15 @@ export default function App() {
     });
     setCart([]);
     setCartOpen(false);
-    setOrders((prev) => [res.order, ...prev.filter((o) => o.id !== res.order.id)]);
+    setOrders((prev) => {
+      const merged = mergeOrders(prev, [res.order]);
+      try {
+        localStorage.setItem(`allen_cafe_orders_${activeTable.code}`, JSON.stringify(merged.slice(0, 20)));
+      } catch {
+        // ignore
+      }
+      return merged;
+    });
     setTrackingOpen(true);
     showToast(`Order #${res.order.orderNumber} sent to kitchen!`);
   };

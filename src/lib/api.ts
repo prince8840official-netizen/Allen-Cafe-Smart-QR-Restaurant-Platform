@@ -65,3 +65,83 @@ export function timeAgo(iso: string): string {
   if (hrs < 24) return `${hrs}h ago`;
   return new Date(iso).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
 }
+
+const ORDER_STATUS_RANK: Record<string, number> = {
+  received: 1,
+  accepted: 2,
+  preparing: 3,
+  ready: 4,
+  served: 5,
+  rejected: 5,
+};
+
+const PAYMENT_STATUS_RANK: Record<string, number> = {
+  unpaid: 1,
+  cash_pending: 2,
+  failed: 2,
+  paid: 3,
+  refunded: 4,
+};
+
+/**
+ * Stable monotonic order merge: prevents orders from flickering or vanishing
+ * when serverless containers return an older/cold snapshot.
+ */
+export function mergeOrders<T extends { id: string; status: string; paymentStatus: string; updatedAt: string; createdAt: string }>(
+  current: T[],
+  incoming: T[]
+): T[] {
+  const map = new Map<string, T>();
+  for (const o of current) map.set(o.id, o);
+
+  for (const next of incoming) {
+    const prev = map.get(next.id);
+    if (!prev) {
+      map.set(next.id, next);
+      continue;
+    }
+    const prevRank = ORDER_STATUS_RANK[prev.status] || 0;
+    const nextRank = ORDER_STATUS_RANK[next.status] || 0;
+    const prevPayRank = PAYMENT_STATUS_RANK[prev.paymentStatus] || 0;
+    const nextPayRank = PAYMENT_STATUS_RANK[next.paymentStatus] || 0;
+    const prevTime = new Date(prev.updatedAt || prev.createdAt).getTime();
+    const nextTime = new Date(next.updatedAt || next.createdAt).getTime();
+
+    const mergedStatus = nextRank >= prevRank ? next.status : prev.status;
+    const mergedPayment = nextPayRank >= prevPayRank ? next.paymentStatus : prev.paymentStatus;
+    const base = nextTime >= prevTime ? next : prev;
+    map.set(next.id, {
+      ...base,
+      status: mergedStatus,
+      paymentStatus: mergedPayment,
+      updatedAt: nextTime >= prevTime ? next.updatedAt : prev.updatedAt,
+    });
+  }
+
+  return Array.from(map.values()).sort(
+    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+  );
+}
+
+const WAITER_STATUS_RANK: Record<string, number> = {
+  pending: 1,
+  acknowledged: 2,
+  completed: 3,
+};
+
+export function mergeWaiterRequests<T extends { id: string; status: string; createdAt: string }>(
+  current: T[],
+  incoming: T[]
+): T[] {
+  const map = new Map<string, T>();
+  for (const w of current) map.set(w.id, w);
+  for (const next of incoming) {
+    const prev = map.get(next.id);
+    if (!prev || (WAITER_STATUS_RANK[next.status] || 0) >= (WAITER_STATUS_RANK[prev.status] || 0)) {
+      map.set(next.id, next);
+    }
+  }
+  return Array.from(map.values()).sort(
+    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+  );
+}

@@ -49,7 +49,7 @@ import {
   CustomerReview,
   IntegrationStatus,
 } from '../types';
-import { apiFetch, formatINR, getSocket, timeAgo } from '../lib/api';
+import { apiFetch, formatINR, getSocket, timeAgo, mergeOrders, mergeWaiterRequests } from '../lib/api';
 import { AllenCafeLogo } from './AllenCafeLogo';
 
 type Tab = 'overview' | 'orders' | 'menu' | 'tables' | 'payments' | 'analytics' | 'waiter' | 'reviews' | 'settings';
@@ -163,19 +163,23 @@ export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => 
       setKpis(ovRes.kpis);
       setCharts(ovRes.charts);
       setIntegrations(ovRes.integrations);
-      setOrders(ordRes.orders);
+      setOrders((prev) => mergeOrders(prev, ordRes.orders || []));
       setMenuItems(menuRes.items);
       setCategories(catRes.categories);
       setTables(tblRes.tables);
       setPayments(payRes.payments);
-      setWaiterReqs(wrRes.requests);
+      setWaiterReqs((prev) => mergeWaiterRequests(prev, wrRes.requests || []));
       setReviews(revRes.reviews);
       setLastSyncedAt(Date.now());
       if (!seenOrderIdsRef.current) {
-        seenOrderIdsRef.current = new Set(ordRes.orders.map((o: Order) => o.id));
+        seenOrderIdsRef.current = new Set((ordRes.orders || []).map((o: Order) => o.id));
+      } else {
+        (ordRes.orders || []).forEach((o: Order) => seenOrderIdsRef.current!.add(o.id));
       }
       if (!seenWaiterIdsRef.current) {
-        seenWaiterIdsRef.current = new Set(wrRes.requests.map((w: WaiterRequest) => w.id));
+        seenWaiterIdsRef.current = new Set((wrRes.requests || []).map((w: WaiterRequest) => w.id));
+      } else {
+        (wrRes.requests || []).forEach((w: WaiterRequest) => seenWaiterIdsRef.current!.add(w.id));
       }
     } catch (err: any) {
       if (err.status === 401) {
@@ -205,8 +209,10 @@ export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => 
           if (soundEnabled) playAlertChime();
           notify(`New order #${brandNew[0].orderNumber} from ${brandNew[0].tableLabel}!`);
         }
+        incomingOrders.forEach((o) => seenOrderIdsRef.current!.add(o.id));
+      } else {
+        seenOrderIdsRef.current = new Set(incomingOrders.map((o) => o.id));
       }
-      seenOrderIdsRef.current = new Set(incomingOrders.map((o) => o.id));
 
       if (seenWaiterIdsRef.current) {
         const newWr = incomingWaiters.filter((w) => !seenWaiterIdsRef.current!.has(w.id) && w.status === 'pending');
@@ -214,13 +220,15 @@ export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => 
           if (soundEnabled) playAlertChime();
           notify(`Waiter call: ${newWr[0].tableLabel} needs ${newWr[0].requestType.toUpperCase()}!`);
         }
+        incomingWaiters.forEach((w) => seenWaiterIdsRef.current!.add(w.id));
+      } else {
+        seenWaiterIdsRef.current = new Set(incomingWaiters.map((w) => w.id));
       }
-      seenWaiterIdsRef.current = new Set(incomingWaiters.map((w) => w.id));
 
-      setOrders(incomingOrders);
-      setWaiterReqs(incomingWaiters);
-      setKpis(ovRes.kpis);
-      setCharts(ovRes.charts);
+      setOrders((prev) => mergeOrders(prev, incomingOrders));
+      setWaiterReqs((prev) => mergeWaiterRequests(prev, incomingWaiters));
+      setKpis((prev: any) => prev || ovRes.kpis);
+      if (ovRes.charts?.dailyRevenue?.length) setCharts(ovRes.charts);
       setLastSyncedAt(Date.now());
     } catch (err: any) {
       if (err.status === 401) {
@@ -258,7 +266,7 @@ export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => 
     sock.on('payment:updated', refresh);
     sock.on('review:created', refresh);
 
-    const pollId = window.setInterval(pollLiveQueue, 2500);
+    const pollId = window.setInterval(pollLiveQueue, 5000);
     const clockId = window.setInterval(() => setTick((t) => t + 1), 15000);
 
     return () => {
@@ -505,14 +513,19 @@ export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => 
   // ============================================================================
   // DASHBOARD VIEW
   // ============================================================================
+  // Compute live sidebar badge counts directly from stable merged state (no cold-start flicker!)
+  const livePendingCount = orders.filter((o) => o.status === 'received').length;
+  const livePreparingCount = orders.filter((o) => o.status === 'accepted' || o.status === 'preparing').length;
+  const liveWaiterCount = waiterReqs.filter((w) => w.status === 'pending').length;
+
   const NAV_ITEMS: { id: Tab; label: string; icon: any; badge?: number }[] = [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-    { id: 'orders', label: 'Orders', icon: ClipboardList, badge: (kpis?.pendingOrders || 0) + (kpis?.preparingOrders || 0) },
+    { id: 'orders', label: 'Orders', icon: ClipboardList, badge: livePendingCount + livePreparingCount },
     { id: 'menu', label: 'Menu', icon: UtensilsCrossed },
     { id: 'tables', label: 'Tables & QR', icon: QrCode },
     { id: 'payments', label: 'Payments', icon: CreditCard },
     { id: 'analytics', label: 'Analytics', icon: BarChart3 },
-    { id: 'waiter', label: 'Waiter Queue', icon: BellRing, badge: kpis?.pendingWaiterRequests || 0 },
+    { id: 'waiter', label: 'Waiter Queue', icon: BellRing, badge: liveWaiterCount },
     { id: 'reviews', label: 'Reviews', icon: MessageSquare },
     { id: 'settings', label: 'Integrations', icon: Settings },
   ];
@@ -742,7 +755,7 @@ export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => 
                       : `No orders in "${stageTabs.find((s) => s.id === orderFilter)?.label}"`}
                   </div>
                   <p className="text-xs text-espresso-500">
-                    New table orders appear here automatically every 2.5 seconds.
+                    New table orders appear here automatically (synced every 5s + live socket).
                   </p>
                 </div>
               ) : (
