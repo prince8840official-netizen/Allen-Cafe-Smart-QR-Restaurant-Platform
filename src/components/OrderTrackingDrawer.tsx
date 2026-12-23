@@ -44,6 +44,7 @@ interface OrderTrackingDrawerProps {
   orders: Order[];
   payments: PaymentRecord[];
   verifiedTable: VerifiedTable | null;
+  backendOffline?: boolean;
   onOrdersUpdated: () => void;
   onOpenTableSelector: () => void;
 }
@@ -54,6 +55,7 @@ export const OrderTrackingDrawer: React.FC<OrderTrackingDrawerProps> = ({
   orders,
   payments,
   verifiedTable,
+  backendOffline = false,
   onOrdersUpdated,
   onOpenTableSelector,
 }) => {
@@ -171,6 +173,26 @@ export const OrderTrackingDrawer: React.FC<OrderTrackingDrawerProps> = ({
               {!verifiedTable ? (
                 <div className="text-center py-14 px-6">
                   <QrHint onOpenTableSelector={onOpenTableSelector} />
+                </div>
+              ) : backendOffline ? (
+                <div className="bg-amber-50 border border-amber-300/80 rounded-3xl p-6 text-center space-y-3 mt-4">
+                  <div className="w-12 h-12 mx-auto rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center">
+                    <AlertTriangle className="w-6 h-6" />
+                  </div>
+                  <h3 className="font-display font-bold text-xl text-espresso-900">
+                    Live Order Tracking Not Connected
+                  </h3>
+                  <p className="text-xs text-espresso-700 leading-relaxed">
+                    You selected <strong>{verifiedTable.label}</strong>, but this Vercel site is currently running in <strong>static preview mode</strong> without the Node.js + Socket.IO backend (<code className="font-mono">server/index.js</code>).
+                  </p>
+                  <div className="bg-white/90 border border-amber-200 rounded-2xl p-3.5 text-left text-[11px] text-espresso-800 space-y-1.5">
+                    <div className="font-bold text-espresso-900">To activate live orders &amp; tracking:</div>
+                    <div>1. Deploy this repo&apos;s <code className="font-mono">server/index.js</code> on Render / Railway (<code className="font-mono">render.yaml</code> included).</div>
+                    <div>2. Add <code className="font-mono">VITE_API_URL=https://your-backend-url</code> in Vercel Environment Variables and redeploy.</div>
+                  </div>
+                  <p className="text-[11px] text-amber-900/80">
+                    Until connected, Allen Cafe does not simulate fake orders or pretend they reached the kitchen.
+                  </p>
                 </div>
               ) : orders.length === 0 ? (
                 <div className="text-center py-14 px-6">

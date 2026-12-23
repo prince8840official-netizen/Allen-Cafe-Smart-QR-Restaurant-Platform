@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: allen-cafe-backend
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: node server/index.js
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 3001
+      - key: PUBLIC_APP_URL
+        value: https://allen-cafe-smart-qr-restaurant-plat.vercel.app
+      - key: CAFE_GST_PERCENT
+        value: 5

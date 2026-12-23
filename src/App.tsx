@@ -1205,6 +1205,7 @@ export default function App() {
         orders={orders}
         payments={payments}
         verifiedTable={verifiedTable}
+        backendOffline={backendOffline}
         onOrdersUpdated={() => loadTableOrders(verifiedTable)}
         onOpenTableSelector={() => {
           setTrackingOpen(false);
