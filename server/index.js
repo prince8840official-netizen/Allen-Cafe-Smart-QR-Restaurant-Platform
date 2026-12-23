@@ -885,10 +885,17 @@ app.get('/api/admin/overview', requireAdmin(), (_req, res) => {
 });
 
 // Admin Orders
-app.get('/api/admin/orders', requireAdmin(), (_req, res) => {
+app.get('/api/admin/orders', requireAdmin(), async (_req, res) => {
   const db = getDb();
+  const sbRows = await sbFetchOrders();
+  const orders = sbRows
+    ? db.orders.map((lo) => {
+        const match = sbRows.find((r) => r.id === lo.id);
+        return match ? { ...lo, status: match.status, paymentStatus: match.payment_status, updatedAt: match.updated_at } : lo;
+      })
+    : db.orders;
   res.json({
-    orders: db.orders,
+    orders,
     nextOrderSeq: db.meta?.nextOrderSeq || 1,
     lastSerialDate: db.meta?.lastSerialDate || null,
   });
@@ -1061,15 +1068,19 @@ app.get('/api/admin/payments', requireAdmin(), (_req, res) => {
   res.json({ payments: db.payments });
 });
 
-app.post('/api/admin/payments/:orderId/cash-on-table', requireAdmin(['admin', 'staff']), (req, res) => {
+app.post('/api/admin/payments/:orderId/cash-on-table', requireAdmin(['admin', 'staff']), async (req, res) => {
   const db = getDb();
   const order = db.orders.find((o) => o.id === req.params.orderId);
-  if (!order) return res.status(404).json({ error: 'Order not found.' });
+  if (!order) {
+    await sbUpdateOrderFields(req.params.orderId, { payment_status: 'cash_pending' });
+    return res.json({ ok: true, order: { id: req.params.orderId, paymentStatus: 'cash_pending' } });
+  }
   if (order.paymentStatus === 'paid') {
     return res.status(400).json({ error: 'This order is already paid.' });
   }
   order.paymentStatus = 'cash_pending';
   order.updatedAt = new Date().toISOString();
+  await sbUpdateOrderFields(order.id, { payment_status: 'cash_pending' });
 
   let payment = db.payments.find((p) => p.orderId === order.id && p.method === 'cash');
   if (!payment) {
