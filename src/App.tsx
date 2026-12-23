@@ -419,15 +419,16 @@ export default function App() {
     };
   }, [loadCatalog, verifiedTable, isOrderForTable]);
 
-  // Calmly poll live order updates when tracker is open (5s interval avoids container thrashing)
+  // Poll live order updates every 2.5s while tracker is open OR while table has active orders
   useEffect(() => {
-    if (!trackingOpen || !verifiedTable || backendOffline) return;
-    loadTableOrders(verifiedTable);
+    if (!verifiedTable || backendOffline) return;
+    const hasActive = orders.some((o) => !['served', 'rejected'].includes(o.status) || o.paymentStatus !== 'paid');
+    if (!trackingOpen && !hasActive) return;
     const id = window.setInterval(() => {
       loadTableOrders(verifiedTable);
-    }, 5000);
+    }, 2500);
     return () => window.clearInterval(id);
-  }, [trackingOpen, verifiedTable, backendOffline, loadTableOrders]);
+  }, [trackingOpen, verifiedTable, backendOffline, orders, loadTableOrders]);
 
   // Popstate for Admin / Storefront navigation
   useEffect(() => {
@@ -625,18 +626,20 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-cream-100 text-espresso-900 pb-24 lg:pb-0">
-      {/* Live Toast Notification */}
+      {/* Live Toast Notification (truly centered via flex wrapper so Framer Motion doesn't override translateX) */}
       <AnimatePresence>
         {toast && (
-          <motion.div
-            initial={{ opacity: 0, y: -24 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -24 }}
-            className="fixed top-20 left-1/2 -translate-x-1/2 z-[60] px-5 py-2.5 rounded-full bg-espresso-900 text-cream-50 text-xs font-bold shadow-2xl border border-caramel-400/40 flex items-center gap-2 whitespace-nowrap max-w-[92vw] truncate"
-          >
-            <CheckCircle2 className="w-4 h-4 text-caramel-400 shrink-0" />
-            <span className="truncate">{toast}</span>
-          </motion.div>
+          <div className="fixed top-20 inset-x-0 z-[60] flex justify-center px-4 pointer-events-none">
+            <motion.div
+              initial={{ opacity: 0, y: -20 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -20 }}
+              className="pointer-events-auto px-5 py-2.5 rounded-full bg-espresso-900 text-cream-50 text-xs font-bold shadow-2xl border border-caramel-400/40 flex items-center gap-2 max-w-[92vw]"
+            >
+              <CheckCircle2 className="w-4 h-4 text-caramel-400 shrink-0" />
+              <span className="truncate">{toast}</span>
+            </motion.div>
+          </div>
         )}
       </AnimatePresence>
 
