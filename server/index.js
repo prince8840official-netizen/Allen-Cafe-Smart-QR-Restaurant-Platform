@@ -21,7 +21,7 @@ import {
   setRestaurantStatus,
   getIntegrationStatus,
 } from './db.js';
-import { sbUpsertOrder, sbUpdateOrderFields, sbFetchOrders } from './supabaseStore.js';
+import { sbUpsertOrder, sbUpdateOrderFields, sbFetchOrders, toUuid } from './supabaseStore.js';
 import {
   verifyPassword,
   signTableToken,
@@ -441,7 +441,7 @@ app.post('/api/orders', orderLimiter, async (req, res) => {
 
   db.orders.unshift(order);
   saveDb();
-  await sbUpsertOrder(order);
+  await sbUpsertOrder(order, table);
 
   io.to('admin-room').emit('order:created', order);
   io.to(`table:${table.id}`).emit('order:updated', order);
@@ -461,7 +461,8 @@ app.get('/api/orders/table', async (req, res) => {
   const sbRows = await sbFetchOrders(table.id);
   const orders = sbRows
     ? localOrders.map((lo) => {
-        const match = sbRows.find((r) => r.id === lo.id);
+        const uuid = toUuid(lo.id);
+        const match = sbRows.find((r) => r.id === uuid || r.order_number === lo.orderNumber);
         return match ? { ...lo, status: match.status, paymentStatus: match.payment_status, updatedAt: match.updated_at } : lo;
       })
     : localOrders;
@@ -890,7 +891,8 @@ app.get('/api/admin/orders', requireAdmin(), async (_req, res) => {
   const sbRows = await sbFetchOrders();
   const orders = sbRows
     ? db.orders.map((lo) => {
-        const match = sbRows.find((r) => r.id === lo.id);
+        const uuid = toUuid(lo.id);
+        const match = sbRows.find((r) => r.id === uuid || r.order_number === lo.orderNumber);
         return match ? { ...lo, status: match.status, paymentStatus: match.payment_status, updatedAt: match.updated_at } : lo;
       })
     : db.orders;
