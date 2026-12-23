@@ -139,6 +139,7 @@ export interface IntegrationStatus {
   database: {
     mode: string;
     supabaseConfigured: boolean;
+    ephemeral?: boolean;
     missingEnv: string[];
     schemaPath: string;
   };

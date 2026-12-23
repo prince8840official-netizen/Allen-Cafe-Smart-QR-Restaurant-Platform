@@ -112,12 +112,17 @@ export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => 
   const [toast, setToast] = useState('');
   const [orderFilter, setOrderFilter] = useState<OrderStageFilter>('to_accept');
   const [soundEnabled, setSoundEnabled] = useState(true);
+  const [autoSync, setAutoSync] = useState(true);
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
   const seenOrderIdsRef = useRef<Set<string> | null>(null);
   const seenWaiterIdsRef = useRef<Set<string> | null>(null);
   const isPollingRef = useRef(false);
+  const soundEnabledRef = useRef(soundEnabled);
+  soundEnabledRef.current = soundEnabled;
+
+  const isEphemeral = Boolean(integrations?.database?.ephemeral);
 
   // Menu Editor State
   const [showMenuForm, setShowMenuForm] = useState(false);
@@ -163,6 +168,10 @@ export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => 
       setKpis(ovRes.kpis);
       setCharts(ovRes.charts);
       setIntegrations(ovRes.integrations);
+      // Automatically pause aggressive polling on ephemeral Vercel /tmp containers so orders stay under staff control
+      if (ovRes.integrations?.database?.ephemeral) {
+        setAutoSync(false);
+      }
       setOrders((prev) => mergeOrders(prev, ordRes.orders || []));
       setMenuItems(menuRes.items);
       setCategories(catRes.categories);
@@ -206,7 +215,7 @@ export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => 
       if (seenOrderIdsRef.current) {
         const brandNew = incomingOrders.filter((o) => !seenOrderIdsRef.current!.has(o.id) && o.status === 'received');
         if (brandNew.length > 0) {
-          if (soundEnabled) playAlertChime();
+          if (soundEnabledRef.current) playAlertChime();
           notify(`New order #${brandNew[0].orderNumber} from ${brandNew[0].tableLabel}!`);
         }
         incomingOrders.forEach((o) => seenOrderIdsRef.current!.add(o.id));
@@ -217,7 +226,7 @@ export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => 
       if (seenWaiterIdsRef.current) {
         const newWr = incomingWaiters.filter((w) => !seenWaiterIdsRef.current!.has(w.id) && w.status === 'pending');
         if (newWr.length > 0) {
-          if (soundEnabled) playAlertChime();
+          if (soundEnabledRef.current) playAlertChime();
           notify(`Waiter call: ${newWr[0].tableLabel} needs ${newWr[0].requestType.toUpperCase()}!`);
         }
         incomingWaiters.forEach((w) => seenWaiterIdsRef.current!.add(w.id));
@@ -238,7 +247,7 @@ export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => 
     } finally {
       isPollingRef.current = false;
     }
-  }, [token, soundEnabled]);
+  }, [token]);
 
   useEffect(() => {
     if (!token) return;
@@ -248,12 +257,12 @@ export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => 
 
     const refresh = () => pollLiveQueue();
     const onNewOrder = (o: Order) => {
-      if (soundEnabled) playAlertChime();
+      if (soundEnabledRef.current) playAlertChime();
       notify(`New order #${o.orderNumber} from ${o.tableLabel}!`);
       pollLiveQueue();
     };
     const onNewWaiter = (w: WaiterRequest) => {
-      if (soundEnabled) playAlertChime();
+      if (soundEnabledRef.current) playAlertChime();
       notify(`Waiter request from ${w.tableLabel}: ${w.requestType.toUpperCase()}`);
       pollLiveQueue();
     };
@@ -266,11 +275,9 @@ export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => 
     sock.on('payment:updated', refresh);
     sock.on('review:created', refresh);
 
-    const pollId = window.setInterval(pollLiveQueue, 5000);
     const clockId = window.setInterval(() => setTick((t) => t + 1), 15000);
 
     return () => {
-      window.clearInterval(pollId);
       window.clearInterval(clockId);
       sock.off('order:created', onNewOrder);
       sock.off('order:updated', refresh);
@@ -280,7 +287,14 @@ export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => 
       sock.off('payment:updated', refresh);
       sock.off('review:created', refresh);
     };
-  }, [token, loadAll, pollLiveQueue, soundEnabled]);
+  }, [token, loadAll, pollLiveQueue]);
+
+  // Separate polling effect controlled cleanly by autoSync toggle
+  useEffect(() => {
+    if (!token || !autoSync) return;
+    const pollId = window.setInterval(pollLiveQueue, 5000);
+    return () => window.clearInterval(pollId);
+  }, [token, autoSync, pollLiveQueue]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -306,7 +320,7 @@ export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => 
 
   const updateOrderStatus = async (orderId: string, status: string, label?: string) => {
     setBusyOrderId(orderId);
-    // Instant optimistic UI transfer so staff see zero lag and never double-click
+    // Instant optimistic UI transfer so staff see zero lag and order immediately moves to next step
     setOrders((prev) =>
       prev.map((o) => (o.id === orderId ? { ...o, status: status as Order['status'], updatedAt: new Date().toISOString() } : o))
     );
@@ -316,10 +330,13 @@ export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => 
         body: JSON.stringify({ status }),
       });
       notify(label || `Order moved to ${status.toUpperCase()}`);
-      pollLiveQueue();
+      if (!isEphemeral) pollLiveQueue();
     } catch (err: any) {
-      notify(err.message || 'Failed to update order status');
-      pollLiveQueue();
+      if (err.status === 404 && isEphemeral) {
+        notify(`Moved locally — Vercel temporary storage reset this order. Connect Supabase/Render for permanent sync.`);
+      } else {
+        notify(err.message || 'Failed to update order status');
+      }
     } finally {
       setBusyOrderId(null);
     }
@@ -331,10 +348,13 @@ export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => 
     try {
       await apiFetch(`/api/admin/payments/${orderId}/cash-on-table`, { method: 'POST' });
       notify('Marked as Cash on Table (awaiting collection)');
-      pollLiveQueue();
+      if (!isEphemeral) pollLiveQueue();
     } catch (err: any) {
-      notify(err.message || 'Could not update payment status');
-      pollLiveQueue();
+      if (err.status === 404 && isEphemeral) {
+        notify('Marked Cash on Table locally (connect Supabase/Render for permanent cross-device sync).');
+      } else {
+        notify(err.message || 'Could not update payment status');
+      }
     } finally {
       setBusyOrderId(null);
     }
@@ -346,10 +366,13 @@ export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => 
     try {
       await apiFetch(`/api/admin/payments/${orderId}/mark-cash-paid`, { method: 'POST' });
       notify('Cash payment confirmed & receipt updated!');
-      loadAll();
+      if (!isEphemeral) loadAll();
     } catch (err: any) {
-      notify(err.message || 'Could not confirm cash payment');
-      pollLiveQueue();
+      if (err.status === 404 && isEphemeral) {
+        notify('Marked Cash Paid locally (connect Supabase/Render for permanent cross-device sync).');
+      } else {
+        notify(err.message || 'Could not confirm cash payment');
+      }
     } finally {
       setBusyOrderId(null);
     }
@@ -608,10 +631,20 @@ export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => 
             <p className="text-xs text-espresso-600">Real-time kitchen & operations control panel</p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-100 text-emerald-800 text-[11px] font-extrabold border border-emerald-200">
-              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-              LIVE {lastSyncedAt ? `• ${new Date(lastSyncedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}` : ''}
-            </span>
+            <button
+              type="button"
+              onClick={() => setAutoSync((s) => !s)}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-extrabold border transition ${
+                autoSync
+                  ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                  : 'bg-amber-100 text-amber-900 border-amber-300'
+              }`}
+              title="Toggle automatic background polling"
+            >
+              <span className={`w-2 h-2 rounded-full ${autoSync ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500'}`} />
+              {autoSync ? 'AUTO-SYNC ON' : 'MANUAL SYNC'}
+              {lastSyncedAt ? ` • ${new Date(lastSyncedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}` : ''}
+            </button>
             <button
               type="button"
               onClick={() => setSoundEnabled((s) => !s)}
@@ -635,6 +668,22 @@ export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => 
             </button>
           </div>
         </div>
+
+        {/* Honest Storage Warning Banner when running on Vercel ephemeral /tmp without Supabase */}
+        {isEphemeral && (
+          <div className="no-print p-4 rounded-2xl bg-amber-50 border border-amber-300 text-amber-950 text-xs flex items-start gap-3">
+            <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <div className="font-extrabold">Shared Database Not Connected (Why Orders May Fluctuate on Vercel)</div>
+              <p className="leading-relaxed">
+                Vercel routes requests across multiple temporary serverless containers (<code className="font-mono">/tmp</code>), so auto-sync is paused to keep your screen stable and under your control.
+                To get <strong>100% real-time, rock-solid syncing</strong> between customer phones and this admin dashboard, either:
+                {' '}<strong>(1)</strong> Deploy this repo on <strong>Render</strong> using <code className="font-mono">render.yaml</code> and set <code className="font-mono">VITE_API_URL</code> in Vercel, or
+                {' '}<strong>(2)</strong> Connect <strong>Supabase PostgreSQL</strong> (<code className="font-mono">supabase/schema.sql</code>).
+              </p>
+            </div>
+          </div>
+        )}
 
         {/* OVERVIEW TAB */}
         {tab === 'overview' && kpis && (

@@ -67,10 +67,12 @@ export function getIntegrationStatus() {
   );
   const razorpayWebhookConfigured = Boolean(process.env.RAZORPAY_WEBHOOK_SECRET);
 
+  const isServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
   return {
     database: {
       mode: supabaseConfigured ? 'supabase_configured' : 'local_persistent_json',
       supabaseConfigured,
+      ephemeral: isServerless && !supabaseConfigured,
       missingEnv: supabaseConfigured
         ? []
         : ['SUPABASE_URL', 'SUPABASE_ANON_KEY', 'SUPABASE_SERVICE_ROLE_KEY'].filter((k) => !process.env[k]),
