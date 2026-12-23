@@ -21,6 +21,7 @@ import {
   setRestaurantStatus,
   getIntegrationStatus,
 } from './db.js';
+import { sbUpsertOrder, sbUpdateOrderFields, sbFetchOrders } from './supabaseStore.js';
 import {
   verifyPassword,
   signTableToken,
@@ -330,7 +331,7 @@ const createOrderSchema = z.object({
     .max(30),
 });
 
-app.post('/api/orders', orderLimiter, (req, res) => {
+app.post('/api/orders', orderLimiter, async (req, res) => {
   const parsed = createOrderSchema.safeParse(req.body);
   if (!parsed.success) {
     return res.status(400).json({ error: 'Invalid order payload.', details: parsed.error.flatten() });
@@ -440,6 +441,7 @@ app.post('/api/orders', orderLimiter, (req, res) => {
 
   db.orders.unshift(order);
   saveDb();
+  await sbUpsertOrder(order);
 
   io.to('admin-room').emit('order:created', order);
   io.to(`table:${table.id}`).emit('order:updated', order);
@@ -448,14 +450,21 @@ app.post('/api/orders', orderLimiter, (req, res) => {
 });
 
 // Get orders for verified table session
-app.get('/api/orders/table', (req, res) => {
+app.get('/api/orders/table', async (req, res) => {
   const { tableCode, sig } = req.query;
   const db = getDb();
   const table = db.tables.find((t) => t.code === String(tableCode || '') && t.isActive);
   if (!table || !verifyTableToken(table.code, String(sig || ''), table.qrVersion || 1)) {
     return res.status(403).json({ error: 'Invalid table verification.' });
   }
-  const orders = db.orders.filter((o) => o.tableId === table.id).slice(0, 20);
+  const localOrders = db.orders.filter((o) => o.tableId === table.id).slice(0, 20);
+  const sbRows = await sbFetchOrders(table.id);
+  const orders = sbRows
+    ? localOrders.map((lo) => {
+        const match = sbRows.find((r) => r.id === lo.id);
+        return match ? { ...lo, status: match.status, paymentStatus: match.payment_status, updatedAt: match.updated_at } : lo;
+      })
+    : localOrders;
   const payments = db.payments.filter((p) => p.tableId === table.id).slice(0, 20);
   res.json({ orders, payments, table: { id: table.id, code: table.code, label: table.label } });
 });
@@ -911,13 +920,16 @@ app.post('/api/admin/restaurant/status', requireAdmin(['admin']), (req, res) => 
   });
 });
 
-app.patch('/api/admin/orders/:id/status', requireAdmin(), (req, res) => {
+app.patch('/api/admin/orders/:id/status', requireAdmin(), async (req, res) => {
   const { status, etaMinutes } = req.body || {};
   const allowed = ['received', 'accepted', 'preparing', 'ready', 'served', 'rejected'];
   if (!allowed.includes(status)) return res.status(400).json({ error: 'Invalid status.' });
   const db = getDb();
   const order = db.orders.find((o) => o.id === req.params.id);
-  if (!order) return res.status(404).json({ error: 'Order not found.' });
+  if (!order) {
+    await sbUpdateOrderFields(req.params.id, { status });
+    return res.json({ order: { id: req.params.id, status, updatedAt: new Date().toISOString() } });
+  }
 
   order.status = status;
   if (typeof etaMinutes === 'number' && etaMinutes >= 0 && etaMinutes <= 180) {
@@ -925,6 +937,7 @@ app.patch('/api/admin/orders/:id/status', requireAdmin(), (req, res) => {
   }
   order.updatedAt = new Date().toISOString();
   saveDb();
+  await sbUpdateOrderFields(order.id, { status: order.status });
 
   io.to('admin-room').emit('order:updated', order);
   io.to(`table:${order.tableId}`).emit('order:updated', order);
@@ -1088,12 +1101,16 @@ app.post('/api/admin/payments/:orderId/cash-on-table', requireAdmin(['admin', 's
   res.json({ ok: true, order, payment });
 });
 
-app.post('/api/admin/payments/:orderId/mark-cash-paid', requireAdmin(['admin', 'staff']), (req, res) => {
+app.post('/api/admin/payments/:orderId/mark-cash-paid', requireAdmin(['admin', 'staff']), async (req, res) => {
   const db = getDb();
   const order = db.orders.find((o) => o.id === req.params.orderId);
-  if (!order) return res.status(404).json({ error: 'Order not found.' });
+  if (!order) {
+    await sbUpdateOrderFields(req.params.orderId, { payment_status: 'paid' });
+    return res.json({ ok: true, order: { id: req.params.orderId, paymentStatus: 'paid' } });
+  }
   order.paymentStatus = 'paid';
   order.updatedAt = new Date().toISOString();
+  await sbUpdateOrderFields(order.id, { payment_status: 'paid' });
 
   let payment = db.payments.find((p) => p.orderId === order.id && p.method === 'cash');
   if (payment) {
