@@ -363,6 +363,19 @@ export const OrderTrackingDrawer: React.FC<OrderTrackingDrawerProps> = ({
                         </div>
                       </div>
 
+                      {/* Payment Received Confirmation Banner */}
+                      {order.paymentStatus === 'paid' && (
+                        <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center gap-2.5 text-xs text-emerald-900 font-bold">
+                          <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
+                          <div>
+                            <div className="font-extrabold">Payment Received!</div>
+                            <div className="text-[11px] font-medium text-emerald-800">
+                              Thank you for dining at Allen Cafe. Your bill is ready to download below.
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
                       {/* Actions: Pay or View Receipt + Download Bill */}
                       <div className="flex flex-wrap gap-2">
                         {order.paymentStatus === 'paid' ? (
