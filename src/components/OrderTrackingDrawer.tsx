@@ -35,7 +35,7 @@ const PAYMENT_METHODS = [
   { id: 'phonepe', label: 'PhonePe', sub: 'Via Razorpay UPI', icon: Smartphone },
   { id: 'card', label: 'Card', sub: 'Credit / Debit', icon: CreditCard },
   { id: 'netbanking', label: 'Net Banking', sub: 'All Indian Banks', icon: Building2 },
-  { id: 'cash', label: 'Cash at Counter', sub: 'Pay staff directly', icon: Banknote },
+  { id: 'cash', label: 'Cash on Table', sub: 'Pay waiter at table / counter', icon: Banknote },
 ] as const;
 
 interface OrderTrackingDrawerProps {

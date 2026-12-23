@@ -1000,6 +1000,46 @@ app.get('/api/admin/payments', requireAdmin(), (_req, res) => {
   res.json({ payments: db.payments });
 });
 
+app.post('/api/admin/payments/:orderId/cash-on-table', requireAdmin(['admin', 'staff']), (req, res) => {
+  const db = getDb();
+  const order = db.orders.find((o) => o.id === req.params.orderId);
+  if (!order) return res.status(404).json({ error: 'Order not found.' });
+  if (order.paymentStatus === 'paid') {
+    return res.status(400).json({ error: 'This order is already paid.' });
+  }
+  order.paymentStatus = 'cash_pending';
+  order.updatedAt = new Date().toISOString();
+
+  let payment = db.payments.find((p) => p.orderId === order.id && p.method === 'cash');
+  if (!payment) {
+    payment = {
+      id: generateId('pay'),
+      orderId: order.id,
+      orderNumber: order.orderNumber,
+      tableId: order.tableId,
+      tableLabel: order.tableLabel,
+      method: 'cash',
+      provider: 'cash_on_table',
+      providerOrderId: null,
+      providerPaymentId: null,
+      transactionRef: `AC-TBL-${Math.floor(100000 + Math.random() * 900000)}`,
+      amountInr: order.totalInr,
+      splitCount: 1,
+      status: 'cash_pending',
+      verifiedServerSide: false,
+      createdAt: new Date().toISOString(),
+      paidAt: null,
+    };
+    db.payments.unshift(payment);
+  }
+  saveDb();
+
+  io.to('admin-room').emit('order:updated', order);
+  io.to('admin-room').emit('payment:updated', payment);
+  io.to(`table:${order.tableId}`).emit('order:updated', order);
+  res.json({ ok: true, order, payment });
+});
+
 app.post('/api/admin/payments/:orderId/mark-cash-paid', requireAdmin(['admin', 'staff']), (req, res) => {
   const db = getDb();
   const order = db.orders.find((o) => o.id === req.params.orderId);

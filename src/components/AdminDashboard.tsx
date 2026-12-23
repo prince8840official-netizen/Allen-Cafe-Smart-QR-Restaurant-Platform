@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import {
   LayoutDashboard,
   ClipboardList,
@@ -13,6 +13,7 @@ import {
   Trash2,
   CheckCircle2,
   ArrowLeft,
+  ArrowRight,
   Printer,
   Download,
   Upload,
@@ -20,6 +21,13 @@ import {
   AlertTriangle,
   Settings,
   RefreshCw,
+  Banknote,
+  Clock,
+  Volume2,
+  VolumeX,
+  Flame,
+  Check,
+  XCircle,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -45,6 +53,32 @@ import { apiFetch, formatINR, getSocket, timeAgo } from '../lib/api';
 import { AllenCafeLogo } from './AllenCafeLogo';
 
 type Tab = 'overview' | 'orders' | 'menu' | 'tables' | 'payments' | 'analytics' | 'waiter' | 'reviews' | 'settings';
+type OrderStageFilter = 'to_accept' | 'preparing' | 'ready' | 'completed' | 'all';
+
+function playAlertChime() {
+  try {
+    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(784, ctx.currentTime);
+    osc.frequency.setValueAtTime(1046.5, ctx.currentTime + 0.12);
+    gain.gain.setValueAtTime(0.08, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.38);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.4);
+  } catch {
+    // ignore autoplay restriction
+  }
+}
+
+function getElapsedMinutes(iso: string): number {
+  return Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 60000));
+}
 
 interface AdminTable {
   id: string;
@@ -76,6 +110,14 @@ export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => 
   const [waiterReqs, setWaiterReqs] = useState<WaiterRequest[]>([]);
   const [reviews, setReviews] = useState<CustomerReview[]>([]);
   const [toast, setToast] = useState('');
+  const [orderFilter, setOrderFilter] = useState<OrderStageFilter>('to_accept');
+  const [soundEnabled, setSoundEnabled] = useState(true);
+  const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
+  const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
+  const [tick, setTick] = useState(0);
+  const seenOrderIdsRef = useRef<Set<string> | null>(null);
+  const seenWaiterIdsRef = useRef<Set<string> | null>(null);
+  const isPollingRef = useRef(false);
 
   // Menu Editor State
   const [showMenuForm, setShowMenuForm] = useState(false);
@@ -128,6 +170,13 @@ export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => 
       setPayments(payRes.payments);
       setWaiterReqs(wrRes.requests);
       setReviews(revRes.reviews);
+      setLastSyncedAt(Date.now());
+      if (!seenOrderIdsRef.current) {
+        seenOrderIdsRef.current = new Set(ordRes.orders.map((o: Order) => o.id));
+      }
+      if (!seenWaiterIdsRef.current) {
+        seenWaiterIdsRef.current = new Set(wrRes.requests.map((w: WaiterRequest) => w.id));
+      }
     } catch (err: any) {
       if (err.status === 401) {
         localStorage.removeItem('allen_cafe_admin_token');
@@ -136,20 +185,69 @@ export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => 
     }
   }, [token]);
 
+  // Fast real-time queue polling (every 2.5s) so orders & waiter alerts arrive instantly on Vercel serverless too
+  const pollLiveQueue = useCallback(async () => {
+    if (!token || isPollingRef.current) return;
+    isPollingRef.current = true;
+    try {
+      const [ordRes, wrRes, ovRes] = await Promise.all([
+        apiFetch<{ orders: Order[] }>('/api/admin/orders'),
+        apiFetch<{ requests: WaiterRequest[] }>('/api/admin/waiter-requests'),
+        apiFetch('/api/admin/overview'),
+      ]);
+
+      const incomingOrders = ordRes.orders || [];
+      const incomingWaiters = wrRes.requests || [];
+
+      if (seenOrderIdsRef.current) {
+        const brandNew = incomingOrders.filter((o) => !seenOrderIdsRef.current!.has(o.id) && o.status === 'received');
+        if (brandNew.length > 0) {
+          if (soundEnabled) playAlertChime();
+          notify(`New order #${brandNew[0].orderNumber} from ${brandNew[0].tableLabel}!`);
+        }
+      }
+      seenOrderIdsRef.current = new Set(incomingOrders.map((o) => o.id));
+
+      if (seenWaiterIdsRef.current) {
+        const newWr = incomingWaiters.filter((w) => !seenWaiterIdsRef.current!.has(w.id) && w.status === 'pending');
+        if (newWr.length > 0) {
+          if (soundEnabled) playAlertChime();
+          notify(`Waiter call: ${newWr[0].tableLabel} needs ${newWr[0].requestType.toUpperCase()}!`);
+        }
+      }
+      seenWaiterIdsRef.current = new Set(incomingWaiters.map((w) => w.id));
+
+      setOrders(incomingOrders);
+      setWaiterReqs(incomingWaiters);
+      setKpis(ovRes.kpis);
+      setCharts(ovRes.charts);
+      setLastSyncedAt(Date.now());
+    } catch (err: any) {
+      if (err.status === 401) {
+        localStorage.removeItem('allen_cafe_admin_token');
+        setToken(null);
+      }
+    } finally {
+      isPollingRef.current = false;
+    }
+  }, [token, soundEnabled]);
+
   useEffect(() => {
     if (!token) return;
     loadAll();
     const sock = getSocket();
     sock.emit('admin:subscribe', { token });
 
-    const refresh = () => loadAll();
+    const refresh = () => pollLiveQueue();
     const onNewOrder = (o: Order) => {
+      if (soundEnabled) playAlertChime();
       notify(`New order #${o.orderNumber} from ${o.tableLabel}!`);
-      loadAll();
+      pollLiveQueue();
     };
     const onNewWaiter = (w: WaiterRequest) => {
+      if (soundEnabled) playAlertChime();
       notify(`Waiter request from ${w.tableLabel}: ${w.requestType.toUpperCase()}`);
-      loadAll();
+      pollLiveQueue();
     };
 
     sock.on('order:created', onNewOrder);
@@ -160,7 +258,12 @@ export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => 
     sock.on('payment:updated', refresh);
     sock.on('review:created', refresh);
 
+    const pollId = window.setInterval(pollLiveQueue, 2500);
+    const clockId = window.setInterval(() => setTick((t) => t + 1), 15000);
+
     return () => {
+      window.clearInterval(pollId);
+      window.clearInterval(clockId);
       sock.off('order:created', onNewOrder);
       sock.off('order:updated', refresh);
       sock.off('waiter:created', onNewWaiter);
@@ -169,7 +272,7 @@ export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => 
       sock.off('payment:updated', refresh);
       sock.off('review:created', refresh);
     };
-  }, [token, loadAll]);
+  }, [token, loadAll, pollLiveQueue, soundEnabled]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -193,19 +296,55 @@ export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => 
     setUser(null);
   };
 
-  const updateOrderStatus = async (orderId: string, status: string) => {
-    await apiFetch(`/api/admin/orders/${orderId}/status`, {
-      method: 'PATCH',
-      body: JSON.stringify({ status }),
-    });
-    notify(`Order updated to "${status}"`);
-    loadAll();
+  const updateOrderStatus = async (orderId: string, status: string, label?: string) => {
+    setBusyOrderId(orderId);
+    // Instant optimistic UI transfer so staff see zero lag and never double-click
+    setOrders((prev) =>
+      prev.map((o) => (o.id === orderId ? { ...o, status: status as Order['status'], updatedAt: new Date().toISOString() } : o))
+    );
+    try {
+      await apiFetch(`/api/admin/orders/${orderId}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status }),
+      });
+      notify(label || `Order moved to ${status.toUpperCase()}`);
+      pollLiveQueue();
+    } catch (err: any) {
+      notify(err.message || 'Failed to update order status');
+      pollLiveQueue();
+    } finally {
+      setBusyOrderId(null);
+    }
+  };
+
+  const markCashOnTable = async (orderId: string) => {
+    setBusyOrderId(orderId);
+    setOrders((prev) => prev.map((o) => (o.id === orderId ? { ...o, paymentStatus: 'cash_pending' } : o)));
+    try {
+      await apiFetch(`/api/admin/payments/${orderId}/cash-on-table`, { method: 'POST' });
+      notify('Marked as Cash on Table (awaiting collection)');
+      pollLiveQueue();
+    } catch (err: any) {
+      notify(err.message || 'Could not update payment status');
+      pollLiveQueue();
+    } finally {
+      setBusyOrderId(null);
+    }
   };
 
   const markCashPaid = async (orderId: string) => {
-    await apiFetch(`/api/admin/payments/${orderId}/mark-cash-paid`, { method: 'POST' });
-    notify('Cash payment confirmed & receipt updated!');
-    loadAll();
+    setBusyOrderId(orderId);
+    setOrders((prev) => prev.map((o) => (o.id === orderId ? { ...o, paymentStatus: 'paid' } : o)));
+    try {
+      await apiFetch(`/api/admin/payments/${orderId}/mark-cash-paid`, { method: 'POST' });
+      notify('Cash payment confirmed & receipt updated!');
+      loadAll();
+    } catch (err: any) {
+      notify(err.message || 'Could not confirm cash payment');
+      pollLiveQueue();
+    } finally {
+      setBusyOrderId(null);
+    }
   };
 
   const handleUploadImage = async (file: File) => {
@@ -455,13 +594,33 @@ export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => 
             </h1>
             <p className="text-xs text-espresso-600">Real-time kitchen & operations control panel</p>
           </div>
-          <button
-            type="button"
-            onClick={loadAll}
-            className="px-4 py-2 rounded-full bg-white border border-cream-300 text-xs font-bold inline-flex items-center gap-1.5 hover:border-caramel-400"
-          >
-            <RefreshCw className="w-3.5 h-3.5" /> Refresh
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-100 text-emerald-800 text-[11px] font-extrabold border border-emerald-200">
+              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+              LIVE {lastSyncedAt ? `• ${new Date(lastSyncedAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}` : ''}
+            </span>
+            <button
+              type="button"
+              onClick={() => setSoundEnabled((s) => !s)}
+              className={`px-3 py-2 rounded-full border text-xs font-bold inline-flex items-center gap-1.5 transition ${
+                soundEnabled ? 'bg-espresso-900 text-cream-50 border-espresso-900' : 'bg-white text-espresso-600 border-cream-300'
+              }`}
+              title="Toggle new order & waiter sound alerts"
+            >
+              {soundEnabled ? <Volume2 className="w-3.5 h-3.5 text-caramel-400" /> : <VolumeX className="w-3.5 h-3.5" />}
+              <span className="hidden sm:inline">{soundEnabled ? 'Alert On' : 'Muted'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                pollLiveQueue();
+                loadAll();
+              }}
+              className="px-4 py-2 rounded-full bg-white border border-cream-300 text-xs font-bold inline-flex items-center gap-1.5 hover:border-caramel-400"
+            >
+              <RefreshCw className="w-3.5 h-3.5" /> Sync
+            </button>
+          </div>
         </div>
 
         {/* OVERVIEW TAB */}
@@ -516,79 +675,240 @@ export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => 
           </div>
         )}
 
-        {/* ORDERS TAB */}
-        {tab === 'orders' && (
-          <div className="space-y-4">
-            {orders.map((order) => (
-              <div key={order.id} className="bg-white rounded-3xl p-5 border border-cream-300 shadow-card space-y-3">
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="font-extrabold text-lg text-espresso-900">#{order.orderNumber}</span>
-                      <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-espresso-900 text-cream-50">
-                        {order.tableLabel}
-                      </span>
-                      <span className="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase bg-cream-200 text-espresso-800">
-                        {order.status}
-                      </span>
-                      <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase ${
-                        order.paymentStatus === 'paid' ? 'bg-emerald-100 text-emerald-800' : order.paymentStatus === 'cash_pending' ? 'bg-amber-100 text-amber-900' : 'bg-rose-100 text-rose-800'
-                      }`}>
-                        {order.paymentStatus}
-                      </span>
-                    </div>
-                    <div className="text-xs text-espresso-500 mt-1">{timeAgo(order.createdAt)} • Total {formatINR(order.totalInr)}</div>
-                  </div>
+        {/* ORDERS TAB — ONE-WAY AUTO-ADVANCE PIPELINE */}
+        {tab === 'orders' && (() => {
+          void tick; // keep elapsed timer fresh
+          const toAccept = orders.filter((o) => o.status === 'received');
+          const preparing = orders.filter((o) => o.status === 'accepted' || o.status === 'preparing');
+          const ready = orders.filter((o) => o.status === 'ready');
+          const completed = orders.filter((o) => o.status === 'served' || o.status === 'rejected');
 
-                  {order.paymentStatus !== 'paid' && order.status !== 'rejected' && (
+          const stageTabs: { id: OrderStageFilter; label: string; count: number; dot: string }[] = [
+            { id: 'to_accept', label: 'To Accept', count: toAccept.length, dot: 'bg-rose-500' },
+            { id: 'preparing', label: 'Preparing', count: preparing.length, dot: 'bg-caramel-500' },
+            { id: 'ready', label: 'Ready to Serve', count: ready.length, dot: 'bg-emerald-500' },
+            { id: 'completed', label: 'Completed', count: completed.length, dot: 'bg-espresso-400' },
+            { id: 'all', label: 'All Orders', count: orders.length, dot: 'bg-espresso-900' },
+          ];
+
+          const visibleOrders =
+            orderFilter === 'to_accept'
+              ? toAccept
+              : orderFilter === 'preparing'
+              ? preparing
+              : orderFilter === 'ready'
+              ? ready
+              : orderFilter === 'completed'
+              ? completed
+              : orders;
+
+          return (
+            <div className="space-y-4">
+              {/* Stage Pipeline Bar */}
+              <div className="flex gap-2 overflow-x-auto no-scrollbar pb-1">
+                {stageTabs.map((st) => {
+                  const active = orderFilter === st.id;
+                  return (
                     <button
+                      key={st.id}
                       type="button"
-                      onClick={() => markCashPaid(order.id)}
-                      className="px-3.5 py-1.5 rounded-full bg-forest-800 hover:bg-forest-700 text-cream-50 text-xs font-bold"
+                      onClick={() => setOrderFilter(st.id)}
+                      className={`px-4 py-2.5 rounded-2xl text-xs font-extrabold whitespace-nowrap inline-flex items-center gap-2 border transition shadow-sm ${
+                        active
+                          ? 'bg-espresso-900 text-cream-50 border-espresso-900 scale-[1.01]'
+                          : 'bg-white text-espresso-800 border-cream-300 hover:border-caramel-400'
+                      }`}
                     >
-                      Confirm Cash Paid
+                      <span className={`w-2 h-2 rounded-full ${st.dot}`} />
+                      <span>{st.label}</span>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                          active ? 'bg-caramel-500 text-white' : 'bg-cream-200 text-espresso-900'
+                        }`}
+                      >
+                        {st.count}
+                      </span>
                     </button>
-                  )}
-                </div>
-
-                <div className="bg-cream-50 rounded-2xl p-3 space-y-1 text-xs">
-                  {order.items.map((li, i) => (
-                    <div key={i} className="flex justify-between">
-                      <span><strong>{li.quantity}×</strong> {li.name} {li.notes ? `("${li.notes}")` : ''}</span>
-                      <span className="font-semibold">{formatINR(li.lineTotalInr)}</span>
-                    </div>
-                  ))}
-                  {order.specialInstructions && (
-                    <div className="pt-1.5 border-t border-cream-200 text-caramel-600 font-semibold">
-                      Note: {order.specialInstructions}
-                    </div>
-                  )}
-                </div>
-
-                <div className="flex flex-wrap gap-2">
-                  {[
-                    { key: 'accepted', label: 'Accept Order', cls: 'bg-forest-800 text-white' },
-                    { key: 'preparing', label: 'Start Preparation', cls: 'bg-caramel-500 text-white' },
-                    { key: 'ready', label: 'Mark Ready', cls: 'bg-amber-600 text-white' },
-                    { key: 'served', label: 'Mark Served', cls: 'bg-emerald-700 text-white' },
-                    { key: 'rejected', label: 'Reject', cls: 'bg-red-100 text-red-700' },
-                  ].map((act) => (
-                    <button
-                      key={act.key}
-                      type="button"
-                      onClick={() => updateOrderStatus(order.id, act.key)}
-                      className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition hover:brightness-110 ${
-                        order.status === act.key ? 'ring-2 ring-espresso-900' : ''
-                      } ${act.cls}`}
-                    >
-                      {act.label}
-                    </button>
-                  ))}
-                </div>
+                  );
+                })}
               </div>
-            ))}
-          </div>
-        )}
+
+              {visibleOrders.length === 0 ? (
+                <div className="bg-white rounded-3xl p-10 text-center border border-cream-300 space-y-2">
+                  <CheckCircle2 className="w-10 h-10 mx-auto text-emerald-500" />
+                  <div className="font-display font-bold text-lg text-espresso-900">
+                    {orderFilter === 'to_accept'
+                      ? 'All caught up — no orders waiting to accept!'
+                      : `No orders in "${stageTabs.find((s) => s.id === orderFilter)?.label}"`}
+                  </div>
+                  <p className="text-xs text-espresso-500">
+                    New table orders appear here automatically every 2.5 seconds.
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+                  {visibleOrders.map((order) => {
+                    const mins = getElapsedMinutes(order.createdAt);
+                    const isLate = !['served', 'rejected'].includes(order.status) && mins >= 15;
+                    const isBusy = busyOrderId === order.id;
+
+                    return (
+                      <div
+                        key={order.id}
+                        className={`bg-white rounded-3xl p-4 sm:p-5 border-2 shadow-card flex flex-col gap-3 transition ${
+                          order.status === 'received'
+                            ? 'border-rose-300'
+                            : order.status === 'preparing' || order.status === 'accepted'
+                            ? 'border-caramel-300'
+                            : order.status === 'ready'
+                            ? 'border-emerald-400'
+                            : 'border-cream-200'
+                        }`}
+                      >
+                        {/* Header row */}
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-extrabold text-lg text-espresso-900">#{order.orderNumber}</span>
+                              <span className="px-2.5 py-0.5 rounded-full text-xs font-extrabold bg-espresso-900 text-cream-50">
+                                {order.tableLabel}
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase ${
+                                  order.status === 'received'
+                                    ? 'bg-rose-100 text-rose-700'
+                                    : order.status === 'preparing' || order.status === 'accepted'
+                                    ? 'bg-caramel-100 text-caramel-700'
+                                    : order.status === 'ready'
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : 'bg-cream-200 text-espresso-700'
+                                }`}
+                              >
+                                {order.status === 'received' ? 'New' : order.status}
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase ${
+                                  order.paymentStatus === 'paid'
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : order.paymentStatus === 'cash_pending'
+                                    ? 'bg-amber-100 text-amber-900'
+                                    : 'bg-rose-100 text-rose-800'
+                                }`}
+                              >
+                                {order.paymentStatus === 'cash_pending' ? 'Cash on Table' : order.paymentStatus}
+                              </span>
+                            </div>
+                            <div className="text-xs text-espresso-500 mt-1 flex flex-wrap items-center gap-2">
+                              <span className={`inline-flex items-center gap-1 font-bold ${isLate ? 'text-rose-600' : 'text-espresso-600'}`}>
+                                <Clock className="w-3 h-3" /> {mins}m ago {isLate ? '• URGENT' : ''}
+                              </span>
+                              <span>• Total <strong className="text-espresso-900">{formatINR(order.totalInr)}</strong></span>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Items */}
+                        <div className="bg-cream-50 rounded-2xl p-3 space-y-1.5 text-xs flex-1">
+                          {order.items.map((li, i) => (
+                            <div key={i} className="flex justify-between gap-2">
+                              <span>
+                                <strong className="text-espresso-900">{li.quantity}×</strong> {li.name}
+                                {li.notes ? <span className="text-caramel-600 italic"> (“{li.notes}”)</span> : ''}
+                              </span>
+                              <span className="font-semibold shrink-0">{formatINR(li.lineTotalInr)}</span>
+                            </div>
+                          ))}
+                          {order.specialInstructions && (
+                            <div className="pt-1.5 border-t border-cream-200 text-caramel-600 font-bold">
+                              Kitchen Note: {order.specialInstructions}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* One-Way Next Step Actions + Cash on Table */}
+                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                          {order.status === 'received' && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() =>
+                                  updateOrderStatus(
+                                    order.id,
+                                    'preparing',
+                                    `Order #${order.orderNumber} accepted & moved to Preparing!`
+                                  )
+                                }
+                                className="flex-1 min-w-[180px] py-2.5 px-4 rounded-2xl bg-forest-800 hover:bg-forest-700 disabled:opacity-60 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shadow-sm transition active:scale-95"
+                              >
+                                <Flame className="w-4 h-4 text-amber-300" />
+                                Accept → Preparing
+                                <ArrowRight className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => updateOrderStatus(order.id, 'rejected', `Order #${order.orderNumber} rejected.`)}
+                                className="py-2.5 px-3.5 rounded-2xl bg-red-50 hover:bg-red-100 text-red-700 text-xs font-bold inline-flex items-center gap-1"
+                              >
+                                <XCircle className="w-4 h-4" /> Reject
+                              </button>
+                            </>
+                          )}
+
+                          {(order.status === 'accepted' || order.status === 'preparing') && (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => updateOrderStatus(order.id, 'ready', `Order #${order.orderNumber} is Ready to Serve!`)}
+                              className="flex-1 min-w-[160px] py-2.5 px-4 rounded-2xl bg-caramel-500 hover:bg-caramel-600 disabled:opacity-60 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shadow-sm transition active:scale-95"
+                            >
+                              <BellRing className="w-4 h-4" /> Mark Ready to Serve
+                            </button>
+                          )}
+
+                          {order.status === 'ready' && (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => updateOrderStatus(order.id, 'served', `Order #${order.orderNumber} Served at ${order.tableLabel}!`)}
+                              className="flex-1 min-w-[160px] py-2.5 px-4 rounded-2xl bg-emerald-700 hover:bg-emerald-600 disabled:opacity-60 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shadow-sm transition active:scale-95"
+                            >
+                              <Check className="w-4 h-4" /> Mark Served
+                            </button>
+                          )}
+
+                          {order.paymentStatus !== 'paid' && order.status !== 'rejected' && (
+                            <>
+                              {order.paymentStatus !== 'cash_pending' && (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => markCashOnTable(order.id)}
+                                  className="py-2.5 px-3.5 rounded-2xl bg-amber-100 hover:bg-amber-200 text-amber-900 text-xs font-extrabold inline-flex items-center gap-1.5 transition"
+                                >
+                                  <Banknote className="w-4 h-4" /> Cash on Table
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => markCashPaid(order.id)}
+                                className="py-2.5 px-3.5 rounded-2xl bg-espresso-900 hover:bg-forest-800 text-cream-50 text-xs font-extrabold inline-flex items-center gap-1.5 transition"
+                              >
+                                <CheckCircle2 className="w-4 h-4 text-emerald-400" /> Cash Paid
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {/* MENU TAB */}
         {tab === 'menu' && (
