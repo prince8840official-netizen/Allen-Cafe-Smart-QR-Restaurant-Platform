@@ -1,0 +1,23 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+data/.secrets.json
+data/allen-cafe-db.json
+data/*.bak.*
+data/*.tmp
+
+# Uploaded user files
+public/uploads/*
+!public/uploads/.gitkeep
+
+# Logs & OS files
+*.log
+.DS_Store
+Thumbs.db

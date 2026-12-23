@@ -1,0 +1,923 @@
+import React, { useEffect, useState, useCallback } from 'react';
+import {
+  LayoutDashboard,
+  ClipboardList,
+  UtensilsCrossed,
+  QrCode,
+  CreditCard,
+  BarChart3,
+  BellRing,
+  MessageSquare,
+  LogOut,
+  Plus,
+  Trash2,
+  CheckCircle2,
+  ArrowLeft,
+  Printer,
+  Download,
+  Upload,
+  ShieldCheck,
+  AlertTriangle,
+  Settings,
+  RefreshCw,
+} from 'lucide-react';
+import {
+  ResponsiveContainer,
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  Tooltip,
+  CartesianGrid,
+  AreaChart,
+  Area,
+} from 'recharts';
+import {
+  MenuCategory,
+  MenuItem,
+  Order,
+  PaymentRecord,
+  WaiterRequest,
+  CustomerReview,
+  IntegrationStatus,
+} from '../types';
+import { apiFetch, formatINR, getSocket, timeAgo } from '../lib/api';
+import { AllenCafeLogo } from './AllenCafeLogo';
+
+type Tab = 'overview' | 'orders' | 'menu' | 'tables' | 'payments' | 'analytics' | 'waiter' | 'reviews' | 'settings';
+
+interface AdminTable {
+  id: string;
+  code: string;
+  label: string;
+  capacity: number;
+  zone: string;
+  qrUrl: string;
+  activeOrderCount: number;
+  totalTableOrders: number;
+}
+
+export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => {
+  const [token, setToken] = useState<string | null>(() => localStorage.getItem('allen_cafe_admin_token'));
+  const [user, setUser] = useState<{ name: string; email: string; role: string } | null>(null);
+  const [email, setEmail] = useState('admin@allencafe.in');
+  const [password, setPassword] = useState('');
+  const [loginErr, setLoginErr] = useState('');
+  const [tab, setTab] = useState<Tab>('overview');
+
+  const [kpis, setKpis] = useState<any>(null);
+  const [charts, setCharts] = useState<{ dailyRevenue: any[]; topItems: any[] }>({ dailyRevenue: [], topItems: [] });
+  const [integrations, setIntegrations] = useState<IntegrationStatus | null>(null);
+  const [orders, setOrders] = useState<Order[]>([]);
+  const [menuItems, setMenuItems] = useState<MenuItem[]>([]);
+  const [categories, setCategories] = useState<MenuCategory[]>([]);
+  const [tables, setTables] = useState<AdminTable[]>([]);
+  const [payments, setPayments] = useState<PaymentRecord[]>([]);
+  const [waiterReqs, setWaiterReqs] = useState<WaiterRequest[]>([]);
+  const [reviews, setReviews] = useState<CustomerReview[]>([]);
+  const [toast, setToast] = useState('');
+
+  // Menu Editor State
+  const [showMenuForm, setShowMenuForm] = useState(false);
+  const [editingItem, setEditingItem] = useState<MenuItem | null>(null);
+  const [formState, setFormState] = useState({
+    name: '',
+    description: '',
+    priceInr: '249',
+    categoryId: 'cat_pizza',
+    imageUrl: '/images/pizza-margherita.png',
+    isVeg: true,
+    isAvailable: true,
+    badge: '',
+    prepMinutes: '15',
+  });
+
+  // New Table State
+  const [newTableLabel, setNewTableLabel] = useState('');
+  const [newTableZone, setNewTableZone] = useState('Main Hall');
+  const [newTableCapacity, setNewTableCapacity] = useState('4');
+  const [qrModal, setQrModal] = useState<{ label: string; code: string; url: string; dataUrl: string } | null>(null);
+
+  const notify = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(''), 3500);
+  };
+
+  const loadAll = useCallback(async () => {
+    if (!token) return;
+    try {
+      const [meRes, ovRes, ordRes, menuRes, catRes, tblRes, payRes, wrRes, revRes] = await Promise.all([
+        apiFetch('/api/admin/me'),
+        apiFetch('/api/admin/overview'),
+        apiFetch('/api/admin/orders'),
+        apiFetch('/api/menu'),
+        apiFetch('/api/categories'),
+        apiFetch('/api/admin/tables'),
+        apiFetch('/api/admin/payments'),
+        apiFetch('/api/admin/waiter-requests'),
+        apiFetch('/api/admin/reviews'),
+      ]);
+      setUser(meRes.user);
+      setKpis(ovRes.kpis);
+      setCharts(ovRes.charts);
+      setIntegrations(ovRes.integrations);
+      setOrders(ordRes.orders);
+      setMenuItems(menuRes.items);
+      setCategories(catRes.categories);
+      setTables(tblRes.tables);
+      setPayments(payRes.payments);
+      setWaiterReqs(wrRes.requests);
+      setReviews(revRes.reviews);
+    } catch (err: any) {
+      if (err.status === 401) {
+        localStorage.removeItem('allen_cafe_admin_token');
+        setToken(null);
+      }
+    }
+  }, [token]);
+
+  useEffect(() => {
+    if (!token) return;
+    loadAll();
+    const sock = getSocket();
+    sock.emit('admin:subscribe', { token });
+
+    const refresh = () => loadAll();
+    const onNewOrder = (o: Order) => {
+      notify(`New order #${o.orderNumber} from ${o.tableLabel}!`);
+      loadAll();
+    };
+    const onNewWaiter = (w: WaiterRequest) => {
+      notify(`Waiter request from ${w.tableLabel}: ${w.requestType.toUpperCase()}`);
+      loadAll();
+    };
+
+    sock.on('order:created', onNewOrder);
+    sock.on('order:updated', refresh);
+    sock.on('waiter:created', onNewWaiter);
+    sock.on('waiter:updated', refresh);
+    sock.on('payment:created', refresh);
+    sock.on('payment:updated', refresh);
+    sock.on('review:created', refresh);
+
+    return () => {
+      sock.off('order:created', onNewOrder);
+      sock.off('order:updated', refresh);
+      sock.off('waiter:created', onNewWaiter);
+      sock.off('waiter:updated', refresh);
+      sock.off('payment:created', refresh);
+      sock.off('payment:updated', refresh);
+      sock.off('review:created', refresh);
+    };
+  }, [token, loadAll]);
+
+  const handleLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoginErr('');
+    try {
+      const res = await apiFetch('/api/admin/login', {
+        method: 'POST',
+        body: JSON.stringify({ email, password }),
+      });
+      localStorage.setItem('allen_cafe_admin_token', res.token);
+      setToken(res.token);
+      setUser(res.user);
+    } catch (err: any) {
+      setLoginErr(err.message);
+    }
+  };
+
+  const handleLogout = () => {
+    localStorage.removeItem('allen_cafe_admin_token');
+    setToken(null);
+    setUser(null);
+  };
+
+  const updateOrderStatus = async (orderId: string, status: string) => {
+    await apiFetch(`/api/admin/orders/${orderId}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    });
+    notify(`Order updated to "${status}"`);
+    loadAll();
+  };
+
+  const markCashPaid = async (orderId: string) => {
+    await apiFetch(`/api/admin/payments/${orderId}/mark-cash-paid`, { method: 'POST' });
+    notify('Cash payment confirmed & receipt updated!');
+    loadAll();
+  };
+
+  const handleUploadImage = async (file: File) => {
+    const fd = new FormData();
+    fd.append('image', file);
+    const res = await apiFetch('/api/admin/upload', { method: 'POST', body: fd });
+    setFormState((s) => ({ ...s, imageUrl: res.imageUrl }));
+    notify('Dish image uploaded!');
+  };
+
+  const saveMenuItem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const payload = {
+      ...formState,
+      priceInr: Number(formState.priceInr),
+      prepMinutes: Number(formState.prepMinutes),
+      badge: formState.badge || null,
+    };
+    if (editingItem) {
+      await apiFetch(`/api/admin/menu/${editingItem.id}`, { method: 'PATCH', body: JSON.stringify(payload) });
+      notify('Menu item updated!');
+    } else {
+      await apiFetch('/api/admin/menu', { method: 'POST', body: JSON.stringify(payload) });
+      notify('New menu item added!');
+    }
+    setShowMenuForm(false);
+    setEditingItem(null);
+    loadAll();
+  };
+
+  const toggleAvailability = async (item: MenuItem) => {
+    await apiFetch(`/api/admin/menu/${item.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ isAvailable: !item.isAvailable }),
+    });
+    loadAll();
+  };
+
+  const deleteMenuItem = async (id: string) => {
+    await apiFetch(`/api/admin/menu/${id}`, { method: 'DELETE' });
+    notify('Menu item removed.');
+    loadAll();
+  };
+
+  const addTable = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newTableLabel.trim()) return;
+    await apiFetch('/api/admin/tables', {
+      method: 'POST',
+      body: JSON.stringify({ label: newTableLabel, zone: newTableZone, capacity: Number(newTableCapacity) }),
+    });
+    setNewTableLabel('');
+    notify('New table & signed QR created!');
+    loadAll();
+  };
+
+  const deleteTable = async (id: string) => {
+    await apiFetch(`/api/admin/tables/${id}`, { method: 'DELETE' });
+    notify('Table removed.');
+    loadAll();
+  };
+
+  const completeWaiterReq = async (id: string) => {
+    await apiFetch(`/api/admin/waiter-requests/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status: 'completed' }),
+    });
+    notify('Waiter request marked completed.');
+    loadAll();
+  };
+
+  const toggleReview = async (rev: CustomerReview) => {
+    await apiFetch(`/api/admin/reviews/${rev.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ isApproved: !rev.isApproved }),
+    });
+    notify(rev.isApproved ? 'Review hidden from homepage.' : 'Review approved for homepage!');
+    loadAll();
+  };
+
+  const openQrPreview = async (t: AdminTable) => {
+    const res = await apiFetch(`/api/qr/${t.code}`);
+    setQrModal({ label: t.label, code: t.code, url: res.url, dataUrl: res.dataUrl });
+  };
+
+  // ============================================================================
+  // LOGIN VIEW
+  // ============================================================================
+  if (!token) {
+    return (
+      <div className="min-h-screen bg-espresso-900 flex items-center justify-center p-4">
+        <div className="w-full max-w-md bg-cream-50 rounded-[28px] p-7 sm:p-8 shadow-2xl space-y-6">
+          <div className="flex flex-col items-center text-center">
+            <AllenCafeLogo variant="dark" />
+            <h1 className="font-display font-bold text-2xl text-espresso-900 mt-5">
+              Staff & Admin Portal
+            </h1>
+            <p className="text-xs text-espresso-600 mt-1">
+              Authorized Allen Cafe management only
+            </p>
+          </div>
+
+          <form onSubmit={handleLogin} className="space-y-4">
+            <div>
+              <label className="block text-xs font-bold text-espresso-800 mb-1">Staff Email</label>
+              <input
+                type="email"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                className="w-full rounded-xl border border-cream-300 bg-white px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-caramel-500/40"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-espresso-800 mb-1">Password</label>
+              <input
+                type="password"
+                required
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="Enter admin password"
+                className="w-full rounded-xl border border-cream-300 bg-white px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-caramel-500/40"
+              />
+            </div>
+            {loginErr && (
+              <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-semibold">
+                {loginErr}
+              </div>
+            )}
+            <button
+              type="submit"
+              className="w-full h-11 rounded-full bg-espresso-900 hover:bg-caramel-500 text-cream-50 font-bold text-sm transition-colors"
+            >
+              Sign In to Dashboard
+            </button>
+          </form>
+
+          <div className="p-3.5 rounded-2xl bg-cream-200/70 text-[11px] text-espresso-700 space-y-1">
+            <div className="font-bold flex items-center gap-1.5">
+              <ShieldCheck className="w-3.5 h-3.5 text-forest-700" /> Default Seed Credentials (.env overridable)
+            </div>
+            <div className="font-mono">admin@allencafe.in / AllenCafe@2026</div>
+            <div className="font-mono">kitchen@allencafe.in / Kitchen@2026</div>
+          </div>
+
+          <button
+            type="button"
+            onClick={onExit}
+            className="w-full text-xs font-bold text-espresso-600 hover:text-caramel-600 inline-flex items-center justify-center gap-1.5"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" /> Back to Allen Cafe Website
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  // ============================================================================
+  // DASHBOARD VIEW
+  // ============================================================================
+  const NAV_ITEMS: { id: Tab; label: string; icon: any; badge?: number }[] = [
+    { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+    { id: 'orders', label: 'Orders', icon: ClipboardList, badge: (kpis?.pendingOrders || 0) + (kpis?.preparingOrders || 0) },
+    { id: 'menu', label: 'Menu', icon: UtensilsCrossed },
+    { id: 'tables', label: 'Tables & QR', icon: QrCode },
+    { id: 'payments', label: 'Payments', icon: CreditCard },
+    { id: 'analytics', label: 'Analytics', icon: BarChart3 },
+    { id: 'waiter', label: 'Waiter Queue', icon: BellRing, badge: kpis?.pendingWaiterRequests || 0 },
+    { id: 'reviews', label: 'Reviews', icon: MessageSquare },
+    { id: 'settings', label: 'Integrations', icon: Settings },
+  ];
+
+  return (
+    <div className="min-h-screen bg-cream-100 flex flex-col lg:flex-row">
+      {/* Sidebar */}
+      <aside className="no-print lg:w-64 bg-espresso-900 text-cream-50 flex flex-col shrink-0">
+        <div className="p-5 border-b border-cream-100/10 flex items-center justify-between lg:block">
+          <AllenCafeLogo variant="light" compact />
+          <div className="text-[11px] text-cream-300 mt-1.5 hidden lg:block">
+            {user?.name} • <span className="uppercase text-caramel-400 font-bold">{user?.role}</span>
+          </div>
+          <button type="button" onClick={onExit} className="lg:hidden text-xs font-bold text-caramel-400">
+            Storefront →
+          </button>
+        </div>
+
+        <nav className="flex lg:flex-col gap-1 p-3 overflow-x-auto no-scrollbar lg:flex-1">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const active = tab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setTab(item.id)}
+                className={`flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-2xl text-xs font-bold whitespace-nowrap transition ${
+                  active
+                    ? 'bg-caramel-500 text-white shadow-md'
+                    : 'text-cream-300 hover:bg-espresso-800 hover:text-white'
+                }`}
+              >
+                <span className="flex items-center gap-2.5">
+                  <Icon className="w-4 h-4 shrink-0" />
+                  {item.label}
+                </span>
+                {item.badge ? (
+                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${active ? 'bg-white text-caramel-600' : 'bg-caramel-500 text-white'}`}>
+                    {item.badge}
+                  </span>
+                ) : null}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="p-3 border-t border-cream-100/10 hidden lg:flex flex-col gap-2">
+          <button
+            type="button"
+            onClick={onExit}
+            className="w-full px-3.5 py-2 rounded-xl bg-espresso-800 hover:bg-espresso-700 text-xs font-bold text-cream-100 flex items-center gap-2"
+          >
+            <ArrowLeft className="w-4 h-4" /> View Customer Site
+          </button>
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="w-full px-3.5 py-2 rounded-xl text-xs font-bold text-rose-300 hover:bg-rose-950/40 flex items-center gap-2"
+          >
+            <LogOut className="w-4 h-4" /> Logout
+          </button>
+        </div>
+      </aside>
+
+      {/* Main Content */}
+      <main className="flex-1 p-4 sm:p-6 lg:p-8 space-y-6 overflow-x-hidden">
+        {toast && (
+          <div className="fixed top-4 right-4 z-50 px-5 py-3 rounded-2xl bg-espresso-900 text-cream-50 text-xs font-bold shadow-2xl border border-caramel-400/50 flex items-center gap-2">
+            <BellRing className="w-4 h-4 text-caramel-400" />
+            {toast}
+          </div>
+        )}
+
+        <div className="no-print flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h1 className="font-display font-extrabold text-2xl sm:text-3xl text-espresso-900 capitalize">
+              {tab === 'tables' ? 'Table & QR Management' : tab === 'waiter' ? 'Waiter Request Queue' : tab}
+            </h1>
+            <p className="text-xs text-espresso-600">Real-time kitchen & operations control panel</p>
+          </div>
+          <button
+            type="button"
+            onClick={loadAll}
+            className="px-4 py-2 rounded-full bg-white border border-cream-300 text-xs font-bold inline-flex items-center gap-1.5 hover:border-caramel-400"
+          >
+            <RefreshCw className="w-3.5 h-3.5" /> Refresh
+          </button>
+        </div>
+
+        {/* OVERVIEW TAB */}
+        {tab === 'overview' && kpis && (
+          <div className="space-y-6">
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+              {[
+                { label: 'Orders Today', value: kpis.totalOrdersToday, sub: `${kpis.totalOrdersAll} total` },
+                { label: 'Pending / Preparing', value: `${kpis.pendingOrders} / ${kpis.preparingOrders}`, sub: 'Active kitchen load' },
+                { label: 'Today Revenue', value: formatINR(kpis.todaysRevenue), sub: `${formatINR(kpis.totalRevenue)} all-time` },
+                { label: 'Active Tables', value: `${kpis.activeTables} / ${kpis.totalTables}`, sub: `${kpis.pendingWaiterRequests} waiter alerts` },
+              ].map((card) => (
+                <div key={card.label} className="bg-white rounded-3xl p-5 border border-cream-300 shadow-card">
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-espresso-500">{card.label}</div>
+                  <div className="font-display font-extrabold text-2xl sm:text-3xl text-espresso-900 mt-1">{card.value}</div>
+                  <div className="text-xs text-caramel-600 font-semibold mt-1">{card.sub}</div>
+                </div>
+              ))}
+            </div>
+
+            <div className="grid lg:grid-cols-2 gap-5">
+              <div className="bg-white rounded-3xl p-5 border border-cream-300 shadow-card">
+                <h3 className="font-bold text-sm text-espresso-900 mb-4">Weekly Revenue (₹)</h3>
+                <div className="h-64">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <AreaChart data={charts.dailyRevenue}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#E8DDD0" />
+                      <XAxis dataKey="label" tick={{ fontSize: 11 }} />
+                      <YAxis tick={{ fontSize: 11 }} />
+                      <Tooltip />
+                      <Area type="monotone" dataKey="revenue" stroke="#C86428" fill="#FCECE2" strokeWidth={2.5} />
+                    </AreaChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+
+              <div className="bg-white rounded-3xl p-5 border border-cream-300 shadow-card">
+                <h3 className="font-bold text-sm text-espresso-900 mb-4">Most Popular Dishes</h3>
+                <div className="h-64">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={charts.topItems} layout="vertical">
+                      <CartesianGrid strokeDasharray="3 3" stroke="#E8DDD0" />
+                      <XAxis type="number" tick={{ fontSize: 11 }} />
+                      <YAxis dataKey="name" type="category" width={130} tick={{ fontSize: 10 }} />
+                      <Tooltip />
+                      <Bar dataKey="count" fill="#1D3A2B" radius={[0, 8, 8, 0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ORDERS TAB */}
+        {tab === 'orders' && (
+          <div className="space-y-4">
+            {orders.map((order) => (
+              <div key={order.id} className="bg-white rounded-3xl p-5 border border-cream-300 shadow-card space-y-3">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="font-extrabold text-lg text-espresso-900">#{order.orderNumber}</span>
+                      <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-espresso-900 text-cream-50">
+                        {order.tableLabel}
+                      </span>
+                      <span className="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase bg-cream-200 text-espresso-800">
+                        {order.status}
+                      </span>
+                      <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase ${
+                        order.paymentStatus === 'paid' ? 'bg-emerald-100 text-emerald-800' : order.paymentStatus === 'cash_pending' ? 'bg-amber-100 text-amber-900' : 'bg-rose-100 text-rose-800'
+                      }`}>
+                        {order.paymentStatus}
+                      </span>
+                    </div>
+                    <div className="text-xs text-espresso-500 mt-1">{timeAgo(order.createdAt)} • Total {formatINR(order.totalInr)}</div>
+                  </div>
+
+                  {order.paymentStatus !== 'paid' && order.status !== 'rejected' && (
+                    <button
+                      type="button"
+                      onClick={() => markCashPaid(order.id)}
+                      className="px-3.5 py-1.5 rounded-full bg-forest-800 hover:bg-forest-700 text-cream-50 text-xs font-bold"
+                    >
+                      Confirm Cash Paid
+                    </button>
+                  )}
+                </div>
+
+                <div className="bg-cream-50 rounded-2xl p-3 space-y-1 text-xs">
+                  {order.items.map((li, i) => (
+                    <div key={i} className="flex justify-between">
+                      <span><strong>{li.quantity}×</strong> {li.name} {li.notes ? `("${li.notes}")` : ''}</span>
+                      <span className="font-semibold">{formatINR(li.lineTotalInr)}</span>
+                    </div>
+                  ))}
+                  {order.specialInstructions && (
+                    <div className="pt-1.5 border-t border-cream-200 text-caramel-600 font-semibold">
+                      Note: {order.specialInstructions}
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  {[
+                    { key: 'accepted', label: 'Accept Order', cls: 'bg-forest-800 text-white' },
+                    { key: 'preparing', label: 'Start Preparation', cls: 'bg-caramel-500 text-white' },
+                    { key: 'ready', label: 'Mark Ready', cls: 'bg-amber-600 text-white' },
+                    { key: 'served', label: 'Mark Served', cls: 'bg-emerald-700 text-white' },
+                    { key: 'rejected', label: 'Reject', cls: 'bg-red-100 text-red-700' },
+                  ].map((act) => (
+                    <button
+                      key={act.key}
+                      type="button"
+                      onClick={() => updateOrderStatus(order.id, act.key)}
+                      className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition hover:brightness-110 ${
+                        order.status === act.key ? 'ring-2 ring-espresso-900' : ''
+                      } ${act.cls}`}
+                    >
+                      {act.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* MENU TAB */}
+        {tab === 'menu' && (
+          <div className="space-y-4">
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingItem(null);
+                  setFormState({
+                    name: '',
+                    description: '',
+                    priceInr: '249',
+                    categoryId: categories[0]?.id || 'cat_pizza',
+                    imageUrl: '/images/pizza-margherita.png',
+                    isVeg: true,
+                    isAvailable: true,
+                    badge: '',
+                    prepMinutes: '15',
+                  });
+                  setShowMenuForm(true);
+                }}
+                className="px-5 py-2.5 rounded-full bg-caramel-500 text-white font-bold text-xs inline-flex items-center gap-1.5 shadow-md"
+              >
+                <Plus className="w-4 h-4" /> Add New Dish
+              </button>
+            </div>
+
+            {showMenuForm && (
+              <form onSubmit={saveMenuItem} className="bg-white rounded-3xl p-5 border border-cream-300 shadow-card grid sm:grid-cols-2 gap-3.5">
+                <input required placeholder="Dish name" value={formState.name} onChange={(e) => setFormState({ ...formState, name: e.target.value })} className="rounded-xl border border-cream-300 px-3 py-2 text-sm" />
+                <select value={formState.categoryId} onChange={(e) => setFormState({ ...formState, categoryId: e.target.value })} className="rounded-xl border border-cream-300 px-3 py-2 text-sm">
+                  {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+                </select>
+                <input required type="number" min="0" placeholder="Price (₹)" value={formState.priceInr} onChange={(e) => setFormState({ ...formState, priceInr: e.target.value })} className="rounded-xl border border-cream-300 px-3 py-2 text-sm" />
+                <input placeholder="Badge (BESTSELLER / POPULAR / NEW)" value={formState.badge} onChange={(e) => setFormState({ ...formState, badge: e.target.value })} className="rounded-xl border border-cream-300 px-3 py-2 text-sm" />
+                <textarea rows={2} placeholder="Short description" value={formState.description} onChange={(e) => setFormState({ ...formState, description: e.target.value })} className="sm:col-span-2 rounded-xl border border-cream-300 px-3 py-2 text-sm" />
+                <div className="sm:col-span-2 flex flex-wrap items-center gap-3">
+                  <input placeholder="Image URL" value={formState.imageUrl} onChange={(e) => setFormState({ ...formState, imageUrl: e.target.value })} className="flex-1 rounded-xl border border-cream-300 px-3 py-2 text-sm" />
+                  <label className="px-4 py-2 rounded-xl bg-cream-200 text-xs font-bold cursor-pointer inline-flex items-center gap-1.5">
+                    <Upload className="w-3.5 h-3.5" /> Upload Photo
+                    <input type="file" accept="image/*" className="hidden" onChange={(e) => e.target.files?.[0] && handleUploadImage(e.target.files[0])} />
+                  </label>
+                </div>
+                <label className="flex items-center gap-2 text-xs font-bold">
+                  <input type="checkbox" checked={formState.isVeg} onChange={(e) => setFormState({ ...formState, isVeg: e.target.checked })} />
+                  Vegetarian Dish
+                </label>
+                <div className="flex justify-end gap-2">
+                  <button type="button" onClick={() => setShowMenuForm(false)} className="px-4 py-2 rounded-full bg-cream-200 text-xs font-bold">Cancel</button>
+                  <button type="submit" className="px-5 py-2 rounded-full bg-espresso-900 text-white text-xs font-bold">Save Dish</button>
+                </div>
+              </form>
+            )}
+
+            <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {menuItems.map((item) => (
+                <div key={item.id} className="bg-white rounded-3xl border border-cream-300 p-3.5 flex gap-3 shadow-sm">
+                  <img src={item.imageUrl} alt={item.name} className="w-20 h-20 rounded-2xl object-cover shrink-0 bg-cream-100" />
+                  <div className="flex-1 min-w-0">
+                    <div className="font-bold text-sm truncate">{item.name}</div>
+                    <div className="text-xs text-espresso-500">{item.categoryName} • {formatINR(item.priceInr)}</div>
+                    <div className="flex flex-wrap gap-1.5 mt-2">
+                      <button
+                        type="button"
+                        onClick={() => toggleAvailability(item)}
+                        className={`px-2.5 py-1 rounded-full text-[10px] font-bold ${item.isAvailable ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}`}
+                      >
+                        {item.isAvailable ? 'Available' : 'Sold Out'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingItem(item);
+                          setFormState({
+                            name: item.name,
+                            description: item.description,
+                            priceInr: String(item.priceInr),
+                            categoryId: item.categoryId,
+                            imageUrl: item.imageUrl,
+                            isVeg: item.isVeg,
+                            isAvailable: item.isAvailable,
+                            badge: item.badge || '',
+                            prepMinutes: String(item.prepMinutes),
+                          });
+                          setShowMenuForm(true);
+                        }}
+                        className="px-2.5 py-1 rounded-full bg-cream-200 text-[10px] font-bold"
+                      >
+                        Edit
+                      </button>
+                      <button type="button" onClick={() => deleteMenuItem(item.id)} className="p-1 text-rose-600 hover:bg-rose-50 rounded-full">
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* TABLES & QR TAB */}
+        {tab === 'tables' && (
+          <div className="space-y-5">
+            <form onSubmit={addTable} className="no-print bg-white rounded-3xl p-4 border border-cream-300 flex flex-wrap gap-3 items-center">
+              <input placeholder="Table Label (e.g., Table 11)" value={newTableLabel} onChange={(e) => setNewTableLabel(e.target.value)} className="rounded-xl border border-cream-300 px-3 py-2 text-sm flex-1 min-w-[160px]" />
+              <input placeholder="Zone" value={newTableZone} onChange={(e) => setNewTableZone(e.target.value)} className="rounded-xl border border-cream-300 px-3 py-2 text-sm w-36" />
+              <input type="number" min="1" max="20" value={newTableCapacity} onChange={(e) => setNewTableCapacity(e.target.value)} className="rounded-xl border border-cream-300 px-3 py-2 text-sm w-20" />
+              <button type="submit" className="px-5 py-2 rounded-full bg-espresso-900 text-white text-xs font-bold inline-flex items-center gap-1.5">
+                <Plus className="w-4 h-4" /> Add Table
+              </button>
+              <button type="button" onClick={() => window.print()} className="px-4 py-2 rounded-full bg-cream-200 text-espresso-900 text-xs font-bold inline-flex items-center gap-1.5">
+                <Printer className="w-4 h-4" /> Print QRs
+              </button>
+            </form>
+
+            {qrModal && (
+              <div className="bg-white rounded-3xl p-6 border border-cream-300 shadow-card flex flex-col sm:flex-row items-center gap-6">
+                <img src={qrModal.dataUrl} alt={qrModal.label} className="w-44 h-44 rounded-2xl border p-2 bg-cream-50" />
+                <div className="space-y-2 flex-1">
+                  <div className="text-xs font-bold text-caramel-600 uppercase">Signed QR Ready for Print</div>
+                  <h3 className="font-display font-bold text-2xl">{qrModal.label}</h3>
+                  <p className="text-xs font-mono bg-cream-100 px-3 py-2 rounded-xl break-all">{qrModal.url}</p>
+                  <div className="flex gap-2">
+                    <a href={`/api/qr/${qrModal.code}?format=png`} download={`allen-cafe-${qrModal.code}.png`} className="px-4 py-2 rounded-full bg-espresso-900 text-white text-xs font-bold inline-flex items-center gap-1.5">
+                      <Download className="w-3.5 h-3.5" /> Download PNG
+                    </a>
+                    <button type="button" onClick={() => setQrModal(null)} className="px-4 py-2 rounded-full bg-cream-200 text-xs font-bold">Close</button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {tables.map((t) => (
+                <div key={t.id} className="bg-white rounded-3xl p-4 border border-cream-300 shadow-sm space-y-3">
+                  <div className="flex items-start justify-between">
+                    <div>
+                      <div className="font-extrabold text-lg text-espresso-900">{t.label}</div>
+                      <div className="text-xs text-espresso-500">{t.zone} • {t.capacity} seats</div>
+                    </div>
+                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-cream-200">
+                      {t.activeOrderCount} active
+                    </span>
+                  </div>
+                  <div className="flex gap-2 no-print">
+                    <button type="button" onClick={() => openQrPreview(t)} className="flex-1 py-2 rounded-xl bg-espresso-900 text-cream-50 text-xs font-bold inline-flex items-center justify-center gap-1.5">
+                      <QrCode className="w-3.5 h-3.5" /> Show QR
+                    </button>
+                    <button type="button" onClick={() => deleteTable(t.id)} className="p-2 rounded-xl bg-rose-50 text-rose-600">
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* PAYMENTS TAB */}
+        {tab === 'payments' && (
+          <div className="bg-white rounded-3xl border border-cream-300 shadow-card overflow-x-auto">
+            <table className="w-full text-xs text-left">
+              <thead className="bg-cream-100 text-espresso-700 uppercase">
+                <tr>
+                  <th className="p-3.5">Txn Ref</th>
+                  <th className="p-3.5">Order</th>
+                  <th className="p-3.5">Table</th>
+                  <th className="p-3.5">Method</th>
+                  <th className="p-3.5">Amount</th>
+                  <th className="p-3.5">Status</th>
+                  <th className="p-3.5">Verified</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-cream-200">
+                {payments.map((p) => (
+                  <tr key={p.id}>
+                    <td className="p-3.5 font-mono font-bold">{p.transactionRef}</td>
+                    <td className="p-3.5 font-bold">#{p.orderNumber}</td>
+                    <td className="p-3.5">{p.tableLabel}</td>
+                    <td className="p-3.5 uppercase">{p.method}</td>
+                    <td className="p-3.5 font-bold">{formatINR(p.amountInr)}</td>
+                    <td className="p-3.5">
+                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${p.status === 'paid' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
+                        {p.status}
+                      </span>
+                    </td>
+                    <td className="p-3.5">{p.verifiedServerSide ? 'Yes' : 'Pending'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {/* ANALYTICS TAB */}
+        {tab === 'analytics' && (
+          <div className="grid lg:grid-cols-2 gap-5">
+            <div className="bg-white rounded-3xl p-5 border border-cream-300 shadow-card">
+              <h3 className="font-bold text-sm mb-4">Daily Order Volume</h3>
+              <div className="h-72">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={charts.dailyRevenue}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#E8DDD0" />
+                    <XAxis dataKey="label" tick={{ fontSize: 11 }} />
+                    <YAxis tick={{ fontSize: 11 }} />
+                    <Tooltip />
+                    <Bar dataKey="orders" fill="#C86428" radius={[8, 8, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+            <div className="bg-white rounded-3xl p-5 border border-cream-300 shadow-card">
+              <h3 className="font-bold text-sm mb-4">Revenue by Top Dish (₹)</h3>
+              <div className="h-72">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={charts.topItems}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="#E8DDD0" />
+                    <XAxis dataKey="name" tick={{ fontSize: 9 }} />
+                    <YAxis tick={{ fontSize: 11 }} />
+                    <Tooltip />
+                    <Bar dataKey="revenue" fill="#24150E" radius={[8, 8, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* WAITER REQUESTS TAB */}
+        {tab === 'waiter' && (
+          <div className="space-y-3">
+            {waiterReqs.length === 0 ? (
+              <div className="bg-white rounded-3xl p-10 text-center text-sm text-espresso-500 border border-cream-300">
+                No waiter requests yet. Tables can tap “Call Waiter” anytime.
+              </div>
+            ) : (
+              waiterReqs.map((w) => (
+                <div key={w.id} className="bg-white rounded-2xl p-4 border border-cream-300 flex items-center justify-between gap-3">
+                  <div>
+                    <div className="font-extrabold text-sm">
+                      {w.tableLabel} — <span className="uppercase text-caramel-600">{w.requestType}</span>
+                    </div>
+                    <div className="text-xs text-espresso-500">{timeAgo(w.createdAt)}</div>
+                  </div>
+                  {w.status === 'completed' ? (
+                    <span className="text-xs font-bold text-emerald-700 inline-flex items-center gap-1">
+                      <CheckCircle2 className="w-4 h-4" /> Completed
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => completeWaiterReq(w.id)}
+                      className="px-4 py-2 rounded-full bg-espresso-900 text-white text-xs font-bold hover:bg-caramel-500"
+                    >
+                      Mark Completed
+                    </button>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
+        )}
+
+        {/* REVIEWS TAB */}
+        {tab === 'reviews' && (
+          <div className="grid md:grid-cols-2 gap-4">
+            {reviews.map((rev) => (
+              <div key={rev.id} className="bg-white rounded-3xl p-5 border border-cream-300 shadow-sm space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <div className="font-bold text-sm">{rev.guestName} ({rev.overallRating}★)</div>
+                  <button
+                    type="button"
+                    onClick={() => toggleReview(rev)}
+                    className={`px-3 py-1 rounded-full text-[10px] font-bold ${rev.isApproved ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}
+                  >
+                    {rev.isApproved ? 'Published on Site' : 'Pending Approval'}
+                  </button>
+                </div>
+                <p className="text-xs text-espresso-700">“{rev.comment}”</p>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* INTEGRATIONS STATUS TAB */}
+        {tab === 'settings' && integrations && (
+          <div className="grid md:grid-cols-2 gap-4">
+            <div className="bg-white rounded-3xl p-5 border border-cream-300 space-y-2">
+              <div className="flex items-center gap-2 font-bold text-sm">
+                {integrations.payments.configured ? (
+                  <CheckCircle2 className="w-5 h-5 text-emerald-600" />
+                ) : (
+                  <AlertTriangle className="w-5 h-5 text-amber-600" />
+                )}
+                Razorpay Payment Gateway
+              </div>
+              <p className="text-xs text-espresso-600">
+                Status: <strong>{integrations.payments.configured ? 'Live Configured' : 'Needs .env Credentials'}</strong>
+              </p>
+              {integrations.payments.missingEnv.length > 0 && (
+                <div className="text-xs font-mono bg-amber-50 border border-amber-200 p-3 rounded-xl">
+                  Missing: {integrations.payments.missingEnv.join(', ')}
+                </div>
+              )}
+              <p className="text-[11px] text-espresso-500">
+                Cash at Counter is fully active and requires staff confirmation before marking Paid.
+              </p>
+            </div>
+
+            <div className="bg-white rounded-3xl p-5 border border-cream-300 space-y-2">
+              <div className="flex items-center gap-2 font-bold text-sm">
+                <ShieldCheck className="w-5 h-5 text-forest-700" />
+                Database & Real-time Engine
+              </div>
+              <p className="text-xs text-espresso-600">
+                Active DB: <strong>{integrations.database.mode}</strong>
+              </p>
+              <p className="text-xs text-espresso-600">
+                Supabase PostgreSQL schema ready at <code className="font-mono">{integrations.database.schemaPath}</code>.
+              </p>
+              <p className="text-xs text-espresso-600">
+                Realtime Transport: <strong>Socket.IO ({integrations.realtime.status})</strong>
+              </p>
+            </div>
+          </div>
+        )}
+      </main>
+    </div>
+  );
+};
