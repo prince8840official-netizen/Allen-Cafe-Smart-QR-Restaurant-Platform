@@ -146,8 +146,39 @@ export default function App() {
   }, []);
 
   const verifyTableFromParams = useCallback(
-    async (tableCode: string, sig: string, updateUrl = false) => {
+    async (tableCode: string, sig: string, updateUrl = false, fallbackMeta?: PublicTableItem) => {
       setTableError('');
+
+      const applyPreviewTable = () => {
+        const matched = fallbackMeta || {
+          id: `tbl_${tableCode.replace(/\D+/g, '').padStart(2, '0') || '01'}`,
+          code: tableCode,
+          label: `Table ${tableCode.replace(/\D+/g, '').padStart(2, '0') || '01'}`,
+          capacity: 4,
+          zone: 'Main Hall',
+          sig,
+        };
+        setVerifiedTable({
+          id: matched.id,
+          code: matched.code,
+          label: matched.label,
+          capacity: matched.capacity,
+          zone: matched.zone,
+          sig: matched.sig,
+        });
+        localStorage.setItem('allen_cafe_table', JSON.stringify({ code: matched.code, sig: matched.sig }));
+        if (updateUrl) {
+          window.history.replaceState({}, '', `/t/${matched.code}?sig=${encodeURIComponent(matched.sig)}`);
+        }
+        showToast(`Welcome to Allen Cafe! Selected ${matched.label} (preview mode).`);
+      };
+
+      // If we already know the backend is offline or this is a preview QR token, apply locally
+      if (backendOffline || sig.startsWith('preview-')) {
+        applyPreviewTable();
+        return;
+      }
+
       try {
         const res = await apiFetch<{ valid: boolean; table: VerifiedTable; welcomeMessage: string }>(
           `/api/tables/verify?tableCode=${encodeURIComponent(tableCode)}&sig=${encodeURIComponent(sig)}`
@@ -161,28 +192,15 @@ export default function App() {
         loadTableOrders(res.table);
         getSocket().emit('table:subscribe', { tableCode: res.table.code, sig: res.table.sig });
       } catch (err: any) {
-        if (err.status === 403 || err.status === 404) {
+        // Only treat 403 as a real HMAC tamper error when the API actually returned a JSON error payload
+        const hasRealServerError = Boolean(err?.data?.error);
+        if (hasRealServerError && (err.status === 403 || err.status === 404)) {
           setVerifiedTable(null);
-          setTableError(err.message || 'Invalid table QR code signature.');
-        } else if (sig.startsWith('preview-') || backendOffline) {
-          const num = tableCode.replace(/\D+/g, '').padStart(2, '0') || '01';
-          const fallbackTbl: VerifiedTable = {
-            id: `tbl_${num}`,
-            code: tableCode,
-            label: `Table ${num}`,
-            capacity: 4,
-            zone: 'Main Hall',
-            sig,
-          };
-          setVerifiedTable(fallbackTbl);
-          localStorage.setItem('allen_cafe_table', JSON.stringify({ code: fallbackTbl.code, sig: fallbackTbl.sig }));
-          if (updateUrl) {
-            window.history.replaceState({}, '', `/t/${fallbackTbl.code}?sig=${encodeURIComponent(fallbackTbl.sig)}`);
-          }
-          showToast(`Welcome to Allen Cafe! Viewing ${fallbackTbl.label} (static preview mode).`);
+          setTableError(err.data.error);
         } else {
-          setVerifiedTable(null);
-          setTableError(err.message || 'Invalid table QR code signature.');
+          // Static host without Express backend (403/404/503 HTML response or network error)
+          setBackendOffline(true);
+          applyPreviewTable();
         }
       }
     },
@@ -306,6 +324,11 @@ export default function App() {
 
   const handlePlaceOrder = async (specialInstructions: string) => {
     if (!verifiedTable) return;
+    if (backendOffline || verifiedTable.sig.startsWith('preview-')) {
+      throw new Error(
+        'Cannot send a live order yet: the Node.js backend API (server/index.js) is not connected on this static host. Deploy the backend and set VITE_API_URL in Vercel to enable live kitchen ordering.'
+      );
+    }
     const idempotencyKey = `ord-${verifiedTable.code}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const res = await apiFetch<{ order: Order }>('/api/orders', {
       method: 'POST',
@@ -372,7 +395,7 @@ export default function App() {
   };
 
   const handleSelectTable = (t: PublicTableItem) => {
-    verifyTableFromParams(t.code, t.sig, true);
+    verifyTableFromParams(t.code, t.sig, true, t);
   };
 
   if (route === 'admin') {
