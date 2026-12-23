@@ -344,6 +344,20 @@ export const AdminDashboard: React.FC<{ onExit: () => void }> = ({ onExit }) => 
     return () => window.clearInterval(pollId);
   }, [token, autoSync, pollLiveQueue]);
 
+  // Continuous repeating alarm: rings every 2.5s while any order is awaiting Accept/Reject OR any waiter call is pending
+  useEffect(() => {
+    if (!token || !soundEnabled) return;
+    const hasPendingOrder = orders.some((o) => o.status === 'received');
+    const hasPendingWaiter = waiterReqs.some((w) => w.status === 'pending');
+    if (!hasPendingOrder && !hasPendingWaiter) return;
+
+    playAlertChime();
+    const alarmId = window.setInterval(() => {
+      playAlertChime();
+    }, 2500);
+    return () => window.clearInterval(alarmId);
+  }, [token, soundEnabled, orders, waiterReqs]);
+
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoginErr('');
